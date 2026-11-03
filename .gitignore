@@ -1,0 +1,73 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Secrets & Local Environment
+.env
+.env.local
+Backend/.env
+Backend/.env.local
+frontend-next/.env.local
+
+# Allow env example templates
+!.env.example
+!Backend/.env.example
+!frontend-next/.env.example
+
+# Environment / Virtualenv
+.venv/
+venv/
+env/
+Backend/.venv/
+Backend/venv/
+
+# Dependencies & Build artifacts (Friend runs npm install / pip install)
+node_modules/
+frontend-next/node_modules/
+.next/
+frontend-next/.next/
+build/
+dist/
+.hf_cache/
+Backend/.hf_cache/
+
+# Logs & Temporary Media
+*.log
+voice_agent.log
+Backend/voice_agent.log
+Backend/audio/
+Backend/output/
+Backend/recordings/
+
+# IDE / OS junk
+.vscode/
+.idea/
+.DS_Store
+.agent/
+.graphify-out/
+
+# Contains a real HF_TOKEN pasted locally for Colab — never commit this
+Backend/finetune/train_priya_colab.ipynb
+
+# Model weights: far over GitHub's 100MB file limit. The adapter lives on Kaggle as a dataset.
+*.safetensors
+*.gguf
+*.bin
+Backend/finetune/Users/
+Backend/finetune/priya_merged_for_upload/
+
+# Live data: real leads, calls and recordings. Deployments start from Backend/db/platform.seed.db.
+Backend/db/platform.db
+Backend/db/platform.db-wal
+Backend/db/platform.db-shm
+**/*.runtime.backup.*.json
+Backend/call_logs.jsonl
+Backend/logs.txt
+*.wav
+
+# Office lock files
+~$*
+
+# Scratch diff dumps (contain old data)
+Backend/db_diff.txt

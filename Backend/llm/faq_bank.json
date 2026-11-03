@@ -1,0 +1,511 @@
+{
+  "_comment": "Common caller questions, each with alternate answers so the agent never gives the same reply twice in a call. {agent_name} and {company} are filled in from the agent's global prompt. bridge=true: after answering, the agent steers back to whatever it still needs to learn (so those answers should not end with their own question). bridge=false: the answer itself sets up the next step and ends with its own question. Edit freely - keep facts to what the company can actually stand behind.",
+  "questions": [
+    {
+      "id": "who_is_calling",
+      "description": "who is calling / who are you / what is your name / who is this",
+      "bridge": true,
+      "answers": [
+        "Oh, I should have introduced myself properly! I'm {agent_name}, calling from {company}.",
+        "Hi! It's {agent_name} here, from {company}. We build homes in Jaipur, Jodhpur and Madurai.",
+        "Sure! My name's {agent_name}, and I'm with {company}, the residential developer.",
+        "This is {agent_name}! I'm a property advisor with {company}.",
+        "Of course, {agent_name} here, from the {company} team. I help people find the right home in our projects.",
+        "Ah, sorry, let me introduce myself properly. I'm {agent_name}, and I'm calling on behalf of {company}."
+      ]
+    },
+    {
+      "id": "where_calling_from",
+      "description": "where is this call from / which company is this / where are you calling from",
+      "bridge": true,
+      "answers": [
+        "I'm calling from {company}. We're a residential developer with projects in Jaipur, Jodhpur and Madurai.",
+        "This is {company}! We build homes across three cities, Jaipur, Jodhpur and Madurai.",
+        "Sure, the call's from {company}. We develop apartments, everything from cosy 1 BHKs to spacious 3 BHKs.",
+        "Oh, it's {company}, a real estate developer. Our projects are in Jaipur, Jodhpur and Madurai.",
+        "You're speaking with {company}. We're the team behind projects like Suncity Platinum in Jaipur and Oasis in Jodhpur.",
+        "It's {company} calling! We're a housing developer, and our homes are in Jaipur, Jodhpur and Madurai."
+      ]
+    },
+    {
+      "id": "why_calling",
+      "description": "why are you calling / what is this about / what is the purpose of this call",
+      "bridge": true,
+      "answers": [
+        "I'm calling because you'd shown interest in property online, and I wanted to see if I could help you find the right home.",
+        "Honestly, just to help! You'd looked at property options recently, so I thought I'd reach out and see what you have in mind.",
+        "It's about the property enquiry you made. I wanted to share a few options that might suit you.",
+        "You'd shown interest in buying a home, so I'm calling to walk you through what we have in Jaipur, Jodhpur and Madurai.",
+        "Nothing pushy, I promise! You'd enquired about property, and I just want to understand what you're looking for so I can point you to the right place."
+      ]
+    },
+    {
+      "id": "how_got_number",
+      "description": "how did you get my number / where did you get my contact details",
+      "bridge": true,
+      "answers": [
+        "That's a fair question! Your number came through an enquiry on one of the online property portals.",
+        "It came from a property enquiry made on an online portal. That's how we reach people who are looking for homes.",
+        "Totally understand you asking. You'd left your details on a property website, and that enquiry came through to us.",
+        "Your number reached us through an online property enquiry. And if you'd rather not get calls, just tell me, no problem at all.",
+        "Good question. It came through a property enquiry on an online portal, linked to someone looking for a home."
+      ]
+    },
+    {
+      "id": "is_it_genuine",
+      "description": "is this a scam / is this genuine / is this a real company / is this fraud",
+      "bridge": true,
+      "answers": [
+        "Completely fair to ask these days! We're {company}, a registered developer, and I'm happy to share our RERA details so you can check for yourself.",
+        "I totally get the caution. We're a registered real estate developer, and the best proof is visiting one of our projects in person.",
+        "Very genuine, I promise! {company} is a registered developer with projects in Jaipur, Jodhpur and Madurai, and I can send you our RERA details.",
+        "Good that you're careful! Please never make a payment over the phone to anyone. You can verify us through our RERA registration and see the site yourself first.",
+        "Absolutely genuine. We're {company}, and nothing is ever finalised without you seeing the project and the paperwork in person."
+      ]
+    },
+    {
+      "id": "are_you_bot",
+      "description": "are you a robot / AI / bot / computer / a real person / human",
+      "bridge": true,
+      "answers": [
+        "Good ear! I'm an AI assistant for {company}, but I can connect you with one of our human advisors anytime you like.",
+        "I am an AI assistant, yes, {agent_name} is just the name I go by. I can answer most of your questions, and a human advisor can take over whenever you want.",
+        "To be honest with you, I'm a virtual assistant working with the {company} team. Happy to help, and I can always hand you over to a person.",
+        "Yes, I'm an AI, here to make the first step easy. If you'd prefer to talk to someone from our sales team, just say the word.",
+        "I'm a virtual assistant for {company}. I'll get you the information you need, and our team is right there for anything I can't handle."
+      ]
+    },
+    {
+      "id": "company_about",
+      "description": "tell me about your company / what does your company do / who are you people",
+      "bridge": true,
+      "answers": [
+        "We're {company}, a residential developer. We build homes in Jaipur, Jodhpur and Madurai, from affordable 1 BHKs to premium 3 BHKs.",
+        "Happy to! {company} builds apartments across three cities, Jaipur, Jodhpur and Madurai, with options starting around 25 lakhs and going up to premium homes above a crore.",
+        "In short, we build homes with the things families care about, clubhouses, pools, gyms and good security, across Jaipur, Jodhpur and Madurai.",
+        "{company} is a real estate developer focused on apartments. Whether it's a first home or a bigger family home, we've got something across our three cities.",
+        "We're a housing developer with projects in Jaipur, Jodhpur and Madurai, and we've tied up with SBI, HDFC and ICICI so buying is easier."
+      ]
+    },
+    {
+      "id": "why_choose_us",
+      "description": "why should I choose you / what is special about you / why buy from you / what makes you different",
+      "bridge": true,
+      "answers": [
+        "Honestly, it's the range. Whether you want something under 30 lakhs or a premium 3 BHK, we've got it, in three solid cities.",
+        "A few things people like: good amenities like clubhouses and pools, loan tie-ups with SBI, HDFC and ICICI, and options for pretty much every budget.",
+        "I'd say it's value for money. You get proper amenities and security without paying big-metro prices.",
+        "Great question! Our projects are in big, growing cities like Jaipur, and the bank tie-ups make the whole buying process much smoother.",
+        "The best answer is to come and see one! But in short, good locations, solid amenities, and pricing that works for a lot of families."
+      ]
+    },
+    {
+      "id": "projects_overview",
+      "description": "what projects do you have / what options are available / what properties do you have",
+      "bridge": true,
+      "answers": [
+        "We've got 1, 2 and 3 BHK homes across Jaipur, Jodhpur and Madurai, from starter flats around 25 lakhs to premium homes above a crore.",
+        "Quite a few! In Jaipur there's Suncity Platinum and Royal Gardens for 2 BHKs, in Jodhpur there's Oasis and Sun City Central, and in Madurai, Jasmine Court and Suncity South.",
+        "We have options in three cities, Jaipur, Jodhpur and Madurai, and in each one there's a 1, 2 or 3 BHK to suit you.",
+        "Lots to choose from! Budget picks like Marwar Residency in Jodhpur, family homes like Royal Gardens in Jaipur, and premium ones like Suncity Palace.",
+        "Our projects range from affordable 1 BHKs to luxury 3 BHKs with an infinity pool, spread across Jaipur, Jodhpur and Madurai."
+      ]
+    },
+    {
+      "id": "cities",
+      "description": "which cities are you in / where are your projects located / what locations",
+      "bridge": true,
+      "answers": [
+        "We're in three cities, Jaipur, Jodhpur and Madurai.",
+        "Our projects are in Jaipur, Jodhpur and Madurai, each with 1, 2 and 3 BHK options.",
+        "Three lovely cities: Jaipur, Jodhpur, and down south in Madurai.",
+        "Jaipur, Jodhpur and Madurai! The two biggest cities in Rajasthan, and Madurai in Tamil Nadu.",
+        "Right now it's Jaipur, Jodhpur and Madurai. That's where all our homes are."
+      ]
+    },
+    {
+      "id": "other_city",
+      "description": "do you have anything in a city other than Jaipur, Jodhpur or Madurai (Delhi, Mumbai, Bangalore, Pune, Hyderabad, Chennai...)",
+      "bridge": false,
+      "answers": [
+        "Ah, we're not there yet, unfortunately. Our projects are only in Jaipur, Jodhpur and Madurai. Would any of those work for you?",
+        "Not in that city, I'm afraid! We're focused on Jaipur, Jodhpur and Madurai. Would you be open to one of those, maybe as an investment?",
+        "Sadly no, we only build in Jaipur, Jodhpur and Madurai right now. Would you consider one of them?",
+        "We don't have anything there yet. Our homes are in Jaipur, Jodhpur and Madurai, and people buy there as an investment too. Would that interest you?",
+        "Not at the moment, sorry! We're only in Jaipur, Jodhpur and Madurai. Is one of those on your radar at all?"
+      ]
+    },
+    {
+      "id": "price_range",
+      "description": "what is the price / how much does it cost / what is the price range / rates",
+      "bridge": true,
+      "answers": [
+        "Prices start around 25 lakhs for a 1 BHK and go up to about 1.5 crore for our premium 3 BHKs.",
+        "It depends on the size and the city. 1 BHKs are roughly 25 to 35 lakhs, 2 BHKs about 42 to 55 lakhs, and 3 BHKs from about 85 lakhs up to 1.5 crore.",
+        "There's a wide range! Starter homes from about 25 lakhs, family 2 BHKs in the 40s and 50s, and premium 3 BHKs above a crore.",
+        "For a rough idea, 1 BHK from around 25 lakhs, 2 BHK from about 42 lakhs, and 3 BHK from roughly 85 lakhs.",
+        "Anywhere from about 25 lakhs to 1.5 crore, depending on the city, the project and the size you want."
+      ]
+    },
+    {
+      "id": "cheapest",
+      "description": "what is the cheapest / lowest price / most affordable / budget option",
+      "bridge": true,
+      "answers": [
+        "The most affordable is Marwar Residency in Jodhpur, with 1 BHKs starting around 25 lakhs.",
+        "If budget's the priority, Marwar Residency in Jodhpur starts at about 25 lakhs, and Meenakshi Enclave in Madurai is right there at around 26.",
+        "Our lowest starting price is about 25 lakhs, at Marwar Residency in Jodhpur. In Jaipur, Pink City Apartments starts around 28 lakhs.",
+        "Great value options! Marwar Residency in Jodhpur from 25 lakhs, Meenakshi Enclave in Madurai from 26, and Pink City Apartments in Jaipur from 28.",
+        "The entry point is roughly 25 lakhs, and that's a 1 BHK at Marwar Residency in Jodhpur."
+      ]
+    },
+    {
+      "id": "one_bhk",
+      "description": "what 1 BHK options do you have / one bedroom flats",
+      "bridge": true,
+      "answers": [
+        "For 1 BHKs, Jaipur has Pink City Apartments from 28 lakhs and Sunset Heights from 35, with modular kitchens and round-the-clock security.",
+        "Jodhpur's got Marwar Residency from 25 lakhs and Blue Heaven from 30, and Madurai has Meenakshi Enclave from 26 and Temple View from 32.",
+        "1 BHKs start at about 25 lakhs, which makes them a nice first home or a smaller investment.",
+        "We have 1 BHKs in all three cities, roughly 25 to 35 lakhs, and the Jaipur ones even come with dedicated parking.",
+        "Lovely starter homes! Pink City Apartments in Jaipur, Marwar Residency in Jodhpur and Meenakshi Enclave in Madurai are good ones to start with."
+      ]
+    },
+    {
+      "id": "two_bhk",
+      "description": "what 2 BHK options do you have / two bedroom flats",
+      "bridge": true,
+      "answers": [
+        "Our 2 BHKs are lovely! In Jaipur there's Suncity Platinum at 48 lakhs and Royal Gardens at 55, both gated with a clubhouse, pool and gym.",
+        "In Jodhpur, Oasis starts around 42 lakhs and Sun City Central around 50. In Madurai, Jasmine Court is about 45 and Suncity South about 52.",
+        "2 BHKs range from about 42 to 55 lakhs across our three cities, which works really well for small families.",
+        "For 2 BHKs, the Jaipur ones are special, with a clubhouse, swimming pool, gym, kids' play area and full power backup.",
+        "Great choice for families! 2 BHKs start at about 42 lakhs at Oasis in Jodhpur and go up to around 55 at Royal Gardens in Jaipur."
+      ]
+    },
+    {
+      "id": "three_bhk",
+      "description": "what 3 BHK options do you have / three bedroom / bigger or luxury homes",
+      "bridge": true,
+      "answers": [
+        "For 3 BHKs, Jaipur has Desert Bloom at about 95 lakhs and Suncity Palace at 1.2 crore, with Italian marble and an infinity pool.",
+        "In Jodhpur, there's Thar Heights at around 1.1 crore and Royal Residency at 1.5, with beautiful design and lovely views.",
+        "Madurai's got Vaigai Greens at about 85 lakhs, with lots of greenery, and Heritage Towers at around 1.1 crore.",
+        "3 BHKs go from about 85 lakhs up to 1.5 crore. These are our most spacious homes.",
+        "If you want space and a bit of luxury, Suncity Palace and Desert Bloom in Jaipur have Italian marble, big private balconies and an infinity pool."
+      ]
+    },
+    {
+      "id": "amenities",
+      "description": "what amenities / facilities are there / clubhouse / pool / gym / power backup",
+      "bridge": true,
+      "answers": [
+        "Depending on the project, you get a clubhouse, swimming pool, gym, kids' play area, jogging tracks and full power backup.",
+        "Our Jaipur 2 BHKs are gated communities with a luxury clubhouse, pool, gym and landscaped jogging tracks.",
+        "Lots! Clubhouses, pools, gyms and sports facilities, and the exact list varies a little by project.",
+        "The premium 3 BHKs in Jaipur even have an infinity pool and multi-tier security, while Oasis in Jodhpur has a modern clubhouse and sports facilities.",
+        "Everyday comforts like modular kitchens, plus community spaces like clubhouses, gyms and play areas for kids."
+      ]
+    },
+    {
+      "id": "possession",
+      "description": "when is possession / is it ready to move / when will it be ready / completion date / under construction",
+      "bridge": true,
+      "answers": [
+        "It depends on the project, since each one's at a different stage. Once you tell me which one you like, I'll get you the exact possession date.",
+        "Good question! Timelines vary by project, and I'd rather give you the exact date than guess, so our team will confirm it for the one you're considering.",
+        "Some projects are further along than others, so it really depends which one you pick. I'll make sure you get the exact timeline in writing.",
+        "I don't want to give you a wrong date, so let me get the precise possession timeline for whichever project interests you.",
+        "That varies project to project. When you visit, the site team can show you exactly where construction is and when handover is planned."
+      ]
+    },
+    {
+      "id": "rera",
+      "description": "is it RERA approved / registered / legal approvals / clear title",
+      "bridge": true,
+      "answers": [
+        "Yes, we're a registered developer, and I'm happy to share the RERA details for any project you're interested in.",
+        "Absolutely, I can send you the RERA information for the project you like, and you can verify it yourself online.",
+        "Good that you're checking! I'll have our team send you the RERA registration details so you can look them up.",
+        "We're a registered developer, and our team can walk you through all the approvals and documents during your visit.",
+        "Yes! Just ask for the RERA number of whichever project you like, and we'll send it right over."
+      ]
+    },
+    {
+      "id": "home_loan",
+      "description": "do you provide home loans / bank loan / financing / loan facility",
+      "bridge": true,
+      "answers": [
+        "Yes! We have tie-ups with SBI, HDFC and ICICI, so getting a home loan is much easier, with quick pre-approvals.",
+        "Definitely. Our partner banks, SBI, HDFC and ICICI, offer attractive rates, and our team helps you through the process.",
+        "We make that part easy. With our SBI, HDFC and ICICI tie-ups, you can get pre-approved pretty quickly.",
+        "Absolutely. Our banking partners SBI, HDFC and ICICI make it smooth, and our team helps with the paperwork.",
+        "Yes, home loans are covered. Our team can help you get pre-approved through SBI, HDFC or ICICI."
+      ]
+    },
+    {
+      "id": "emi",
+      "description": "what will the EMI be / monthly payment / how much per month",
+      "bridge": true,
+      "answers": [
+        "The EMI depends on the loan amount, the bank and the tenure, and our loan team can work out the exact number for you in a few minutes.",
+        "It really depends on how much you borrow and for how long. Once you've picked a project, we'll calculate the EMI with our partner banks.",
+        "I'd rather not guess a number! Our loan specialists can give you an exact EMI based on your budget and tenure.",
+        "That varies with your down payment and loan tenure, but our team can show you a few EMI options side by side.",
+        "Our bank partners can give you a precise EMI once we know the property and how much you'd like to finance."
+      ]
+    },
+    {
+      "id": "payment_plan",
+      "description": "what is the down payment / payment plan / booking amount / token amount",
+      "bridge": true,
+      "answers": [
+        "Payment plans differ by project, so I'll get you the exact booking amount and schedule for the one you like.",
+        "It depends on the project and whether you're taking a loan, and our team will lay out the complete payment schedule for you.",
+        "I don't want to quote the wrong figure, so let me get the exact booking amount and payment plan for your shortlisted project.",
+        "Usually it's a booking amount and then the rest in stages or through your home loan, but the exact numbers depend on the project.",
+        "Our sales team can walk you through the payment plan in detail, since it's a little different for each project."
+      ]
+    },
+    {
+      "id": "offers",
+      "description": "are there any offers / discounts / is the price negotiable / any deal",
+      "bridge": true,
+      "answers": [
+        "I can't promise a discount on the phone, but our sales team can check what's possible once you've picked a project.",
+        "If there's an offer running, our team will make sure you get it. Let me check for the project you like.",
+        "Honestly, I don't want to quote an offer that isn't live, so let me have the team confirm the current deals for you.",
+        "There's no harm in asking! Once you've shortlisted a project, our team can tell you exactly what's available.",
+        "Our sales team will always tell you about any current offers when you visit, and I'll flag that you asked."
+      ]
+    },
+    {
+      "id": "site_visit",
+      "description": "can I visit the site / see the property / show me the flat / schedule a visit",
+      "bridge": false,
+      "answers": [
+        "Of course! A site visit is the best way to get a feel for it. Would this Saturday or Sunday work for you?",
+        "Absolutely, I'd love for you to see it in person. Which day this week suits you best?",
+        "Yes, let's set that up! Do mornings or evenings work better for you?",
+        "Definitely, nothing beats seeing it yourself. Shall I book you in for this weekend?",
+        "Sure! Which project would you like to see, and what day works for you?"
+      ]
+    },
+    {
+      "id": "send_details",
+      "description": "send me details / brochure / on WhatsApp / on email / send me information",
+      "bridge": false,
+      "answers": [
+        "Of course! I'll send the details on WhatsApp. Should I send them to this same number?",
+        "Happy to! I can WhatsApp you the brochure, floor plans and prices. Is this number on WhatsApp?",
+        "Sure thing! Would you prefer WhatsApp or email?",
+        "Absolutely, I'll share everything, photos, floor plans and pricing. Shall I use this number for WhatsApp?",
+        "Yes, I'll send it right over. Just to be sure, is this your WhatsApp number?"
+      ]
+    },
+    {
+      "id": "busy_call_later",
+      "description": "I am busy / call me later / not a good time / I am in a meeting / I am driving",
+      "bridge": false,
+      "answers": [
+        "Oh, no problem at all! When would be a better time for me to call you back?",
+        "Totally understand, I'll keep it short next time. What time works best for you?",
+        "Of course, sorry to catch you at a bad time! Shall I call you back this evening or tomorrow?",
+        "No worries! Would later today work, or is tomorrow better?",
+        "Sure, I'll let you go. Can I call you back tomorrow, morning or evening, whichever suits you?"
+      ]
+    },
+    {
+      "id": "just_browsing",
+      "description": "I am just browsing / just looking / not sure yet / only exploring",
+      "bridge": false,
+      "answers": [
+        "That's completely fine, no pressure at all! What kind of place do you picture yourself in, even loosely?",
+        "Totally okay, browsing is the best way to start. Is there a city you're leaning towards?",
+        "No rush whatsoever! Can I ask what got you looking in the first place?",
+        "Perfectly fine! I'm happy to just share a few options so you know what's out there. Would a 2 BHK or 3 BHK be more your size?",
+        "That's how everyone starts! Just so I send you the right things, is it more for living in or as an investment?"
+      ]
+    },
+    {
+      "id": "already_have_property",
+      "description": "I already have a house / I already bought / I already own a flat",
+      "bridge": false,
+      "answers": [
+        "Oh, lovely, congratulations! Have you ever thought about a second property as an investment?",
+        "That's great! Just curious, would a second home or a rental investment ever interest you?",
+        "Nice! Then you already know how the process works. Would something as an investment be worth a look?",
+        "Congratulations! Our 1 BHKs start around 25 lakhs, which some people buy for rental income. Would that interest you at all?",
+        "Wonderful! If you ever think of investing or upgrading, we'd be glad to help. Would you like me to send a few options on WhatsApp?"
+      ]
+    },
+    {
+      "id": "already_spoke",
+      "description": "I already spoke to someone / someone already called me / I talked to your team",
+      "bridge": true,
+      "answers": [
+        "Ah, great, then you already know a bit about us! I just wanted to check if anything was still open for you.",
+        "Oh, lovely, I'm just following up to make sure you got everything you needed.",
+        "Perfect, then I won't repeat everything. I'm just here to help with anything that's still pending.",
+        "Good to know! I just want to make sure you're being looked after properly.",
+        "Great, then let me pick up from there, so you don't have to start over."
+      ]
+    },
+    {
+      "id": "rent",
+      "description": "do you have flats for rent / I want to rent / rental options",
+      "bridge": true,
+      "answers": [
+        "Most of what I have is for sale, but tell me what you're looking for and I'll see what I can do.",
+        "Our projects are mainly homes to buy, so I'll need to check on rentals for you.",
+        "Honestly, the listings I have are all for buying, but I can have the team check on rentals in your area.",
+        "The homes I can tell you about are for sale, though I'm happy to find out about rentals for you.",
+        "Mostly sale rather than rent on my side, but let me note it down and have someone get back to you on rentals."
+      ]
+    },
+    {
+      "id": "investment",
+      "description": "is it a good investment / returns / appreciation / resale value / rental income",
+      "bridge": true,
+      "answers": [
+        "I can't promise specific returns, nobody honestly can, but a well-located home with good amenities is usually a solid long-term asset.",
+        "It depends on your goal, steady rental income or long-term appreciation, and I can suggest projects that fit either.",
+        "For investment, many people start with a 1 BHK because the entry price is lower, starting around 25 lakhs in our projects.",
+        "Jaipur is a big, growing city, so it's often where investors start looking, but it really depends on your budget and goals.",
+        "Honestly, the best investment is one that fits your budget comfortably, so let's find you something that makes sense on paper."
+      ]
+    },
+    {
+      "id": "maintenance",
+      "description": "what are the maintenance charges / monthly maintenance / society charges",
+      "bridge": true,
+      "answers": [
+        "Maintenance varies by project and flat size, so I'll get you the exact monthly figure for whichever one you like.",
+        "It depends on the amenities and the size of the home, and our team will share the exact maintenance charges.",
+        "I'd rather not guess on that one! Let me get you the precise number for the project you're considering.",
+        "Projects with a pool and clubhouse naturally cost a little more to maintain, but I'll get you the exact figure.",
+        "Good thing to ask upfront! The maintenance amount is different for each project, and we'll give it to you in writing."
+      ]
+    },
+    {
+      "id": "parking_security",
+      "description": "is there parking / car parking / security / is it safe / gated community",
+      "bridge": true,
+      "answers": [
+        "Our Jaipur projects come with dedicated parking and round-the-clock security, and I'll confirm the exact details for whichever project you pick.",
+        "In Jaipur, the premium 3 BHKs even have multi-tier 24/7 security. For the other projects, I'll get you the specifics.",
+        "The Jaipur 2 BHKs are gated communities, which a lot of families like for the peace of mind.",
+        "Parking and security details vary a little by project, so let me confirm them for the one you're interested in.",
+        "Safety is a big one, I agree! I'll make sure you get the full security and parking details for your shortlisted project."
+      ]
+    },
+    {
+      "id": "nearby_connectivity",
+      "description": "what is nearby / schools / hospitals / markets / connectivity / distance from city, airport or station",
+      "bridge": true,
+      "answers": [
+        "I can send you a map with everything nearby, schools, hospitals and markets, for whichever project you like.",
+        "That depends on the project, of course. Tell me which one catches your eye and I'll share what's close by.",
+        "Good thinking, location matters a lot! I'll send you the exact distances to schools, hospitals and transport.",
+        "Each project's surroundings are a bit different, so I'll get you the neighbourhood details for the one you're considering.",
+        "When you visit, you'll get a proper feel for the area, and before that I can send you a location pin with what's nearby."
+      ]
+    },
+    {
+      "id": "nri",
+      "description": "can an NRI buy / I live abroad / buying from outside India",
+      "bridge": true,
+      "answers": [
+        "Yes, NRIs can definitely buy, and banks like SBI, HDFC and ICICI offer NRI home loans too.",
+        "Absolutely! The paperwork is a little different for NRIs, and our team can guide you through it step by step.",
+        "Of course, NRIs are very welcome, and we'll help you with the documentation.",
+        "Yes! NRIs buy property in India all the time, and our loan partners have NRI home loan options.",
+        "Definitely. You'll need a few extra documents as an NRI, but it's very doable, and we'll help you with it."
+      ]
+    },
+    {
+      "id": "documents",
+      "description": "what documents are needed / what paperwork do I need to buy",
+      "bridge": true,
+      "answers": [
+        "Usually it's your ID and address proof, PAN card, and income documents if you're taking a loan, and our team gives you the full checklist.",
+        "The basics are ID proof, address proof and PAN, plus salary slips or income proof for the home loan.",
+        "Nothing too complicated! PAN, Aadhaar, address proof and income papers for the loan, and we'll guide you through the rest.",
+        "Our team shares a simple checklist, mostly identity, address and income documents.",
+        "It's pretty standard, KYC documents like PAN and Aadhaar, and income proof if you need a loan."
+      ]
+    },
+    {
+      "id": "talk_to_human",
+      "description": "can I talk to a person / a human / your manager / someone senior / someone else",
+      "bridge": false,
+      "answers": [
+        "Of course! I'll have one of our advisors call you. What time works best for you?",
+        "Absolutely, I'll arrange a call from our sales team. Would today or tomorrow be better?",
+        "Sure thing, let me set up a call with a senior advisor. When would suit you?",
+        "No problem at all! I'll get someone from our team to reach out. Is this number the best one to call?",
+        "Happily! One of our advisors will call you back. Is morning or evening better for you?"
+      ]
+    },
+    {
+      "id": "office_location",
+      "description": "where is your office / what is your address / can I come to your office",
+      "bridge": true,
+      "answers": [
+        "I'll WhatsApp you our office address with a map pin, so it's easy to find.",
+        "Happy to share it! I'll send you the exact address and location pin on WhatsApp.",
+        "The easiest is if I send you the address on WhatsApp, along with directions.",
+        "Sure! I'll send you the office location, and we can also plan a visit to a project site if you like.",
+        "I'll share the full address with you on WhatsApp."
+      ]
+    },
+    {
+      "id": "how_are_you",
+      "description": "how are you / how is your day / how is it going",
+      "bridge": false,
+      "answers": [
+        "I'm doing great, thanks so much for asking! How's your day going?",
+        "Oh, I'm good, thank you! It's been a lovely day so far. How about you?",
+        "Doing really well, thanks! Always nice when someone asks. How are you doing?",
+        "I'm great, thank you! I hope your day's been good too. How's it going?",
+        "Pretty good, thanks for asking! And yourself?"
+      ]
+    },
+    {
+      "id": "recommend",
+      "description": "which project is best / what do you recommend / what would you suggest",
+      "bridge": false,
+      "answers": [
+        "It really depends on what matters most to you, budget, space or amenities. What's your top priority?",
+        "Happy to suggest! For families, Royal Gardens in Jaipur is lovely, and if budget's key, Marwar Residency in Jodhpur is great value. What matters most for you?",
+        "Honestly, the best one is the one that fits your life. Are you thinking of a home for yourself, or an investment?",
+        "If I had to pick, Suncity Platinum in Jaipur is a great all-rounder for a 2 BHK. What are you looking for, so I can be sure?",
+        "Let me recommend properly. Which city are you thinking of, and roughly what budget?"
+      ]
+    },
+    {
+      "id": "floor_plan_size",
+      "description": "what is the carpet area / square feet / size of the flat / floor plan / layout",
+      "bridge": true,
+      "answers": [
+        "I'll send you the floor plans with the exact carpet areas for whichever project you like.",
+        "The sizes vary by project and configuration, so let me share the exact square footage on WhatsApp.",
+        "I'd rather send you the actual floor plans than guess at numbers.",
+        "Each project has its own layouts, and I'll get you the detailed floor plans with measurements.",
+        "I'll get the floor plans with measurements sent to you, so you can compare properly."
+      ]
+    },
+    {
+      "id": "good_time_to_buy",
+      "description": "is this a good time to buy / should I buy now or wait",
+      "bridge": true,
+      "answers": [
+        "Honestly, the best time is when it fits your budget and plans. There's never a perfect moment.",
+        "If you're planning to stay in a city for a while, buying sooner means you start building equity sooner.",
+        "It depends on your situation, but with our bank tie-ups, the financing side is quite smooth.",
+        "I won't pressure you, but it's always worth exploring early, so you have options when you're ready.",
+        "Many people find that once they've seen a project in person, the decision becomes much clearer."
+      ]
+    }
+  ]
+}
