@@ -13,16 +13,12 @@ services:
     dockerfilePath: ./Dockerfile
     dockerContext: .
     region: singapore
-    plan: standard            # 2 GB RAM: speech models (Silero, Smart Turn) per call; never sleeps
+    plan: free                # $0: sleeps after 15 min idle (~1 min to wake), 512 MB RAM
     healthCheckPath: /health
     autoDeploy: true
-    disk:                     # keeps the database (agents, edits, call history) across redeploys
-      name: priya-data
-      mountPath: /var/data
-      sizeGB: 1
     envVars:
-      - key: PLATFORM_DB_PATH
-        value: /var/data/platform.db
+      # Free plan has no disk: the database is recreated from Backend/db/platform.seed.db on
+      # every restart, so call history and dashboard edits don't persist.
 
       # ── API keys (paste when creating the Blueprint) ──
       - key: GROQ_API_KEY
@@ -38,11 +34,10 @@ services:
       - key: PLATFORM_ADMIN_EMAILS
         sync: false
 
-      # ── Which model answers: Groq (fast, always on). Set USE_FINETUNED_MODEL=true and
-      #    FINETUNED_HF_ENDPOINT_URL / HF_TOKEN to use the Kaggle fine-tuned model instead;
-      #    Groq still answers whenever Kaggle is offline. ──
+      # ── Which model answers: your fine-tuned model on Kaggle when FINETUNED_HF_ENDPOINT_URL
+      #    points at a running notebook; Groq automatically whenever it's empty or offline. ──
       - key: USE_FINETUNED_MODEL
-        value: "false"
+        value: "true"
       - key: FINETUNED_PROVIDER
         value: hf_endpoint
       - key: FINETUNED_MODEL_NAME
@@ -114,7 +109,7 @@ services:
     runtime: node
     rootDir: frontend-next
     region: singapore
-    plan: starter             # never sleeps
+    plan: free                # $0: sleeps after 15 min idle
     buildCommand: npm ci && npm run build
     startCommand: npm start
     autoDeploy: true

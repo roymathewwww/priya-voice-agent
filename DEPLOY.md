@@ -4,8 +4,10 @@ Two services, both in Render's Singapore region, created together from `render.y
 
 | Service | What it is | Plan |
 |---|---|---|
-| `priya-backend` | FastAPI voice server (speech-to-text, Groq, text-to-speech) | Standard, 2 GB, with a 1 GB disk for the database |
-| `priya-frontend` | Next.js dashboard and the public demo page `/try` | Starter |
+| `priya-backend` | FastAPI voice server (speech-to-text, LLM, text-to-speech) | Free |
+| `priya-frontend` | Next.js dashboard and the public demo page `/try` | Free |
+
+Free plans sleep after 15 minutes without visitors; the next visitor waits about a minute while they wake. The database resets to the seed copy on every restart.
 
 The public link to share is **`https://<your-frontend>.onrender.com/try`**. It needs no login.
 
@@ -27,9 +29,8 @@ The public link to share is **`https://<your-frontend>.onrender.com/try`**. It n
 
 ## Using the fine-tuned Kaggle model
 
-Groq answers by default (about 1 s per reply, always on). To use the fine-tuned model instead, run `Backend/finetune/serve_priya_kaggle.ipynb` on Kaggle, then on `priya-backend` set:
+`USE_FINETUNED_MODEL` is already `true`. Each time you want visitors to use it, run `Backend/finetune/serve_priya_kaggle.ipynb` on Kaggle, then on `priya-backend` set:
 
-- `USE_FINETUNED_MODEL=true`
 - `FINETUNED_HF_ENDPOINT_URL=<the trycloudflare URL from cell 5>`
 - `HF_TOKEN=<your PRIYA_API_KEY secret>`
 
@@ -37,7 +38,6 @@ Replies take 3–4 s. Groq takes over automatically whenever the Kaggle session 
 
 ## Good to know
 
-- **Database:** stored on the backend's disk (`/var/data/platform.db`). On the very first start it is created from `Backend/db/platform.seed.db`.
-- **Agent flow files** (`Backend/db/agents/*.json`) are not on the disk. Flow edits made in the deployed dashboard are lost on the next deploy, so make flow changes locally and push them.
+- **Dashboard edits don't last** on the free plan: agent flows and the database reset whenever Render restarts the service, so make flow changes locally and push them.
 - **Costs:** every call on `/try` uses your Groq, Sarvam and Cartesia credits.
 - **Security, before adding Twilio:** the backend's write endpoints (create, edit or delete agents) accept anyone unless `PLATFORM_API_KEY` is enforced and the dashboard sends it. Fix this before enabling outbound calling.
