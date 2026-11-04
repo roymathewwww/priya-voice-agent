@@ -1,0 +1,163 @@
+# Render Blueprint: Render -> New -> Blueprint -> pick this repo. Creates both services.
+# Values marked `sync: false` are secrets or per-deploy settings: Render asks for them when
+# you create the Blueprint, and they are never stored in this file. See DEPLOY.md.
+#
+# Region: Singapore is closest to India and to Sarvam's servers; visitors elsewhere add only
+# ~0.1-0.2s per turn because audio streams continuously.
+
+services:
+  # ── Voice backend (FastAPI + WebSocket voice pipeline) ────────────────────
+  - type: web
+    name: priya-backend
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    region: singapore
+    plan: standard            # 2 GB RAM: speech models (Silero, Smart Turn) per call; never sleeps
+    healthCheckPath: /health
+    autoDeploy: true
+    disk:                     # keeps the database (agents, edits, call history) across redeploys
+      name: priya-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: PLATFORM_DB_PATH
+        value: /var/data/platform.db
+
+      # ── API keys (paste when creating the Blueprint) ──
+      - key: GROQ_API_KEY
+        sync: false
+      - key: SARVAM_API_KEY
+        sync: false
+      - key: CARTESIA_API_KEY
+        sync: false
+      - key: SMALLEST_API_KEY
+        sync: false
+      - key: DEEPGRAM_API_KEY
+        sync: false
+      - key: PLATFORM_ADMIN_EMAILS
+        sync: false
+
+      # ── Which model answers: Groq (fast, always on). Set USE_FINETUNED_MODEL=true and
+      #    FINETUNED_HF_ENDPOINT_URL / HF_TOKEN to use the Kaggle fine-tuned model instead;
+      #    Groq still answers whenever Kaggle is offline. ──
+      - key: USE_FINETUNED_MODEL
+        value: "false"
+      - key: FINETUNED_PROVIDER
+        value: hf_endpoint
+      - key: FINETUNED_MODEL_NAME
+        value: priya-llama
+      - key: FINETUNED_HF_TIMEOUT_S
+        value: "6"
+      - key: FINETUNED_HF_ENDPOINT_URL
+        sync: false
+      - key: HF_TOKEN
+        sync: false
+
+      # ── Voice pipeline (same as the verified local setup) ──
+      - key: STT_PROVIDER
+        value: sarvam
+      - key: STT_FALLBACK_ENABLED
+        value: "true"
+      - key: STT_FALLBACK_ON_EMPTY
+        value: "false"
+      - key: STT_DISABLE_AGENT_OVERRIDES
+        value: "true"
+      - key: TTS_PROVIDER
+        value: cartesia
+      - key: TTS_DISABLE_AGENT_OVERRIDES
+        value: "true"
+      - key: TTS_FALLBACK_ENABLED
+        value: "true"
+      - key: TTS_FALLBACK_PROVIDER
+        value: smallest
+      - key: CARTESIA_MODEL_ID
+        value: sonic-3.6
+      - key: CARTESIA_VOICE_ID
+        value: 95d51f79-c397-46f9-b49a-23763d3eaa2d
+      - key: ENABLE_BARGE_IN
+        value: "true"
+      - key: SMART_TURN_ENABLED
+        value: "true"
+
+      # ── Feature flags (same as local) ──
+      - key: FEATURE_AUTH_ENFORCE_BACKEND
+        value: "false"
+      - key: FEATURE_CAMPAIGN_LIFECYCLE_MANAGEMENT
+        value: "true"
+      - key: FEATURE_CAMPAIGN_WORKER_V2
+        value: "true"
+      - key: FEATURE_CRM_SYNC_ENABLED
+        value: "true"
+      - key: FEATURE_FLOW_V2_LIVE
+        value: "true"
+      - key: FEATURE_FLOW_V2_SHADOW
+        value: "true"
+      - key: FEATURE_FLOW_VISUALIZATION
+        value: "true"
+      - key: FEATURE_MEMORY_RAG_ENABLED
+        value: "true"
+      - key: FEATURE_SCRAPE_GENERATE_SCRIPT
+        value: "true"
+      - key: FEATURE_SCRAPE_WORKER_V1
+        value: "true"
+      - key: FEATURE_TELEPHONY_TENANT_NUMBERS
+        value: "true"
+      - key: FEATURE_TENANT_SCOPED_READS
+        value: "false"
+      - key: FEATURE_WS_SCOPED_EVENTS
+        value: "false"
+
+  # ── Dashboard + public demo page (Next.js) ────────────────────────────────
+  - type: web
+    name: priya-frontend
+    runtime: node
+    rootDir: frontend-next
+    region: singapore
+    plan: starter             # never sleeps
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      # The backend's public URL, e.g. https://priya-backend.onrender.com (no trailing slash).
+      # NEXT_PUBLIC_* values are baked in at build time: after changing one, redeploy.
+      - key: NEXT_PUBLIC_API_URL
+        sync: false
+      - key: NEXT_PUBLIC_PUBLIC_DEMO_AGENT_ID
+        value: 2cac8068-0f66-4140-800c-067f0415b102
+      - key: NEXT_PUBLIC_ADMIN_EMAILS
+        sync: false
+      - key: NEXT_PUBLIC_FIREBASE_API_KEY
+        sync: false
+      - key: NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN
+        sync: false
+      - key: NEXT_PUBLIC_FIREBASE_PROJECT_ID
+        sync: false
+      - key: NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET
+        sync: false
+      - key: NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID
+        sync: false
+      - key: NEXT_PUBLIC_FIREBASE_APP_ID
+        sync: false
+      - key: NEXT_PUBLIC_FIREBASE_MEASUREMENT_ID
+        sync: false
+      - key: NEXT_PUBLIC_FLOW_VISUALIZATION_ENABLED
+        value: "true"
+      - key: NEXT_PUBLIC_CAMPAIGN_LIFECYCLE_ENABLED
+        value: "true"
+      - key: NEXT_PUBLIC_CRM_READINESS_UI_ENABLED
+        value: "true"
+      - key: NEXT_PUBLIC_SCRAPE_GENERATE_SCRIPT_ENABLED
+        value: "true"
+      - key: NEXT_PUBLIC_SCRAPE_WORKER_V1_ENABLED
+        value: "true"
+      - key: NEXT_PUBLIC_SCRAPE_JOB_CANCEL_ENABLED
+        value: "true"
+      - key: NEXT_PUBLIC_SCRAPE_STALE_RECOVERY_ENABLED
+        value: "true"
+      - key: NEXT_PUBLIC_SCRAPE_JOB_EVENTS_ENABLED
+        value: "true"
+      - key: NEXT_PUBLIC_WS_SCOPED_EVENTS_ENABLED
+        value: "true"

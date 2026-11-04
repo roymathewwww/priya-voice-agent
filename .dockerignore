@@ -1,0 +1,19 @@
+# Keep the backend image small: only Backend/ source is needed.
+**/.venv
+**/venv
+**/__pycache__
+**/*.pyc
+**/node_modules
+frontend-next
+Backend/.env
+Backend/recordings
+Backend/audio
+Backend/output
+Backend/finetune
+Backend/db/platform.db
+Backend/db/platform.db-*
+Backend/*.log
+Backend/logs.txt
+Backend/call_logs.jsonl
+*.pdf
+*.wav

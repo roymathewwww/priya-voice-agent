@@ -1,26 +1,29 @@
-FROM python:3.11-slim
+# Backend (FastAPI voice server) image, used by Render (see render.yaml).
+# Python matches the local setup the voice pipeline was verified on.
+FROM python:3.14-slim
 
-# Install system dependencies
-RUN apt-get update && apt-get install -y \
-    ffmpeg \
-    espeak-ng \
-    build-essential \
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+# ffmpeg: audio decoding for edge-tts/miniaudio paths; libportaudio2/libsndfile1: audio libs
+# that sounddevice/soundfile load; build-essential: any package without a prebuilt wheel.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ffmpeg libportaudio2 libsndfile1 build-essential \
     && rm -rf /var/lib/apt/lists/*
 
-# Set working directory to /app/Backend
 WORKDIR /app/Backend
 
-# Copy requirements from Backend folder and install
+# CPU-only torch first (for Silero VAD), so pip never pulls the multi-GB CUDA build.
 COPY Backend/requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install torch==2.14.0 --index-url https://download.pytorch.org/whl/cpu \
+    && pip install -r requirements.txt
 
-# Copy the entire project to /app
-# Frontend will be at /app/Frontend
-# Backend will be at /app/Backend
-COPY . /app/
+COPY Backend/ /app/Backend/
 
-# Expose port 3000
-EXPOSE 3000
+EXPOSE 8000
 
-# Run the server from the Backend directory
-CMD ["python", "main.py"]
+# One process: each call keeps its state in memory, so all calls must reach the same process.
+# Render sets $PORT; proxy headers so wss:// and client IPs come through Render's proxy.
+CMD ["sh", "-c", "uvicorn main:app --host 0.0.0.0 --port ${PORT:-8000} --proxy-headers --forwarded-allow-ips='*' --ws-ping-interval 20 --ws-ping-timeout 30"]

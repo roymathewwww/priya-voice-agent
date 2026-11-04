@@ -1,6 +1,8 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
+  // Lets a production build run alongside `next dev` without both writing to .next
+  distDir: process.env.NEXT_DIST_DIR || '.next',
   async rewrites() {
     // Dynamically route based on the API URL provided in the environment
     const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';

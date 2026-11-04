@@ -71,3 +71,6 @@ Backend/logs.txt
 
 # Scratch diff dumps (contain old data)
 Backend/db_diff.txt
+
+# Extra Next.js build folders (NEXT_DIST_DIR)
+.next-*/

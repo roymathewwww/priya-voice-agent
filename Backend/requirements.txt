@@ -1,38 +1,54 @@
-fastapi
-uvicorn
-gunicorn
-httpx
-python-dotenv
-websockets
-pydantic
+# Versions pinned to the set verified working locally (Python 3.14), so a server build
+# gets exactly the same voice pipeline. Upgrade deliberately, not by accident.
+
+# CPU-only PyTorch (Silero VAD). Without this index, Linux installs the ~2.5GB CUDA build.
+--extra-index-url https://download.pytorch.org/whl/cpu
+
+fastapi==0.138.2
+uvicorn==0.49.0
+gunicorn==26.0.0
+httpx==0.28.1
+requests==2.34.2
+certifi
+python-dotenv==1.2.2
+python-multipart==0.0.32
+websockets==15.0.1
+pydantic==2.13.4
 
 # AI APIs
-groq
-twilio
+groq==1.5.0
+twilio==9.10.9
 
 # TTS (cloud)
-edge-tts
+edge-tts==7.2.8
 
 # Audio processing (REQUIRED for voice pipeline)
-numpy
-scipy
-sounddevice
-soundfile
+numpy==2.4.6
+scipy==1.17.1
+sounddevice==0.5.5
+soundfile==0.14.0
+soxr==1.0.0
 
-# Pipeline orchestration
-pipecat-ai
-miniaudio
-scikit-learn
+# Pipeline orchestration + turn-taking. Silero (speech vs noise) and Smart Turn v3 (has the
+# caller finished?) need these exact pieces; without them every turn waits ~25s and the
+# caller can't interrupt.
+pipecat-ai==1.4.0
+onnxruntime==1.24.4
+torch==2.14.0
+silero-vad==6.2.3
+loguru==0.7.3
+miniaudio==1.71
+scikit-learn==1.9.0
 
 # LangGraph & Crawler Architecture
-langgraph
-langchain-core
-aiohttp
-beautifulsoup4
-
-# Local STT (Indic Seamless)
-torch
-transformers
+langgraph==1.2.9
+langchain-core==1.4.9
+aiohttp==3.14.1
+beautifulsoup4==4.15.0
 
 # Calling-hours timezones on Windows (Linux uses the OS tz database)
-tzdata
+tzdata==2026.2
+
+# Optional, local-only features (not needed for deployment):
+#   pip install transformers      # STT_PROVIDER=indic_seamless (needs a GPU-class machine)
+#   pip install pyaudio           # mic_test.py
