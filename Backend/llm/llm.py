@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 
 # No SDK-level retries: on a 429 the SDK sleeps out Groq's retry-after (often 20s+),
 # which left callers in dead air until the turn timed out.
-api_key = os.getenv("GROQ_API_KEY", "")
+api_key = os.getenv("GROQ_API_KEY", "").strip()
 _groq = AsyncGroq(api_key=api_key, max_retries=0)
 _rate_limited_until: dict[str, float] = {}
 

@@ -16,7 +16,7 @@ from dotenv import load_dotenv
 load_dotenv() # Load variables from .env if it exists
 
 # ── API ────────────────────────────────────────────────────────────────────────
-GROQ_API_KEY: str = os.getenv("GROQ_API_KEY", "")
+GROQ_API_KEY: str = os.getenv("GROQ_API_KEY", "").strip()  # a pasted newline/space breaks every request
 
 # ── Model ──────────────────────────────────────────────────────────────────────
 # Available Groq models (fast, free-tier):
@@ -71,7 +71,7 @@ FINETUNED_PROVIDER: str = os.getenv("FINETUNED_PROVIDER", "ollama")
 FINETUNED_MODEL_NAME: str = os.getenv("FINETUNED_MODEL_NAME", "priya-llama")
 FINETUNED_OLLAMA_URL: str = os.getenv("FINETUNED_OLLAMA_URL", "http://localhost:11434")
 FINETUNED_HF_ENDPOINT_URL: str = os.getenv("FINETUNED_HF_ENDPOINT_URL", "")
-FINETUNED_HF_TOKEN: str = os.getenv("HF_TOKEN", "")
+FINETUNED_HF_TOKEN: str = os.getenv("HF_TOKEN", "").strip()
 # How long to wait for the remote fine-tuned model before falling back to Groq.
 # A Kaggle/Colab GPU behind a Cloudflare tunnel adds ~1s of network on top of generation.
 FINETUNED_HF_TIMEOUT_S: float = float(os.getenv("FINETUNED_HF_TIMEOUT_S", "3.5"))

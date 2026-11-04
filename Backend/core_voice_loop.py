@@ -183,7 +183,7 @@ class CallSession:
         self.tasks: List[asyncio.Task] = []
 
         # ── LLM Client ───────────────────────────────────────────────────────
-        self.groq_client = AsyncGroq(api_key=os.getenv("GROQ_API_KEY"))
+        self.groq_client = AsyncGroq(api_key=(os.getenv("GROQ_API_KEY") or "").strip())
         self.conversation_history: List[Dict[str, str]] = []
 
     async def start(self) -> None:

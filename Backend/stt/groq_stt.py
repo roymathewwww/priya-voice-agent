@@ -51,7 +51,7 @@ class GroqSTT:
     """
 
     def __init__(self) -> None:
-        self.api_key = os.getenv("GROQ_API_KEY", "")
+        self.api_key = os.getenv("GROQ_API_KEY", "").strip()
         if not self.api_key:
             logger.error("[GroqSTT] GROQ_API_KEY not set.")
         self._client = None
