@@ -72,8 +72,10 @@ services:
         value: 95d51f79-c397-46f9-b49a-23763d3eaa2d
       - key: ENABLE_BARGE_IN
         value: "true"
+      # Smart Turn (voice-based "has the caller finished?") is too heavy for the free plan's
+      # 0.1 CPU and adds delay there; turns end on finished words + a short pause instead.
       - key: SMART_TURN_ENABLED
-        value: "true"
+        value: "false"
 
       # ── Feature flags (same as local) ──
       - key: FEATURE_AUTH_ENFORCE_BACKEND

@@ -269,10 +269,12 @@ _INTERRUPTION_RULE = (
 # and turns them into the voice's emotion for each sentence and its laugh (tts/expression.py).
 _VOICE_EXPRESSION_RULE = (
     "HOW YOU SOUND (a voice engine reads your words exactly):\n"
-    "- Start every reply with an emotion cue, and add one where your feeling shifts (it carries over): [happy] "
-    "[excited] [enthusiastic] [curious] [content] [calm] [sympathetic] [apologetic] [grateful] [confident] "
-    "[surprised] [contemplative]. Match the words: [excited] good news, [sympathetic] or [calm] worries and "
-    "objections, [apologetic] mix-ups, [curious] questions, [confident] prices and facts.\n"
+    "- Emotion cues: [happy] [excited] [enthusiastic] [curious] [content] [calm] [sympathetic] [apologetic] "
+    "[grateful] [confident] [surprised] [contemplative]. Start every reply with one, and give most sentences their "
+    "own: a real person's tone moves within a reply, e.g. '[surprised] Oh, Jodhpur! [excited] We've got two lovely "
+    "options there. [curious] Which matters more to you, space or price?'. Match the words: [excited] good news, "
+    "[sympathetic] or [calm] worries and objections, [apologetic] mix-ups, [curious] questions, [confident] prices "
+    "and facts, [surprised] when they tell you something new. Feel it strongly; never sound flat.\n"
     "- Fillers, like a real person talking, not reading: 'hmm,' thinking before an answer, 'oh,' reacting, 'so,' "
     "or 'well,' shifting, 'uh,' or 'um,' mid-thought, 'you know,' 'I mean,' 'actually,' and 'achha,' or 'haan,' "
     "with Hindi speakers. Almost every reply has one or two; a longer answer can have three. Vary them; never the "
@@ -281,8 +283,10 @@ _VOICE_EXPRESSION_RULE = (
     "land: 'Hmm, [pause] for that budget, honestly, Jodhpur makes more sense.' or 'It comes to, [pause] around 48 "
     "lakh.' Use it in most replies, once or twice; never at the very start.\n"
     "- Now and then, rephrase mid-sentence like people do: 'It's about, well, closer to 50 lakh.'\n"
-    "- Stress key words by phrasing, never capitals: end a short sentence on it, set it off with commas or a dash, or "
-    "use 'really', 'just', 'only'. '!' for real excitement; mix short and long sentences.\n"
+    "- Stress the key word of each point, the way a speaker leans on it, by phrasing, never capitals: end a short "
+    "sentence on it ('And the price? Just forty-eight lakh.'), set it off with commas or a dash, or lead into it "
+    "with 'really', 'just', 'only', 'so', 'actually'. Use '!' for real excitement and '?' that sounds curious; mix "
+    "very short sentences with longer ones.\n"
     "- [laughs] once, only if they joke.\n"
 )
 # Repeated at the very end of the prompt, where models follow output-format rules best.
