@@ -352,7 +352,7 @@ async def handle_discovery(state: ConversationState) -> ConversationState:
     discovery_instruction = _conversational_turn_instruction(slots, goal, last_q)
 
     response = await generate_voice_response(
-        f"{prompt}\n{discovery_instruction}", history, language="en"
+        f"{prompt}\n{discovery_instruction}", history, language=state.get("language", "en")
     )
     state["messages"].append(AIMessage(content=response))
     return state
@@ -372,7 +372,7 @@ async def handle_qualification(state: ConversationState) -> ConversationState:
         history.append({"role": role, "content": msg.content})
 
     response = await generate_voice_response(
-        f"{prompt}\n{qual_instruction}", history, language="en"
+        f"{prompt}\n{qual_instruction}", history, language=state.get("language", "en")
     )
     state["messages"].append(AIMessage(content=response))
     return state
@@ -412,7 +412,7 @@ async def handle_live_search(state: ConversationState, crawler: Any) -> Conversa
         role = "assistant" if isinstance(msg, AIMessage) else "user"
         history.append({"role": role, "content": msg.content})
         
-    response = await generate_voice_response(f"{prompt}\n{instruction}", history, context=scraped_context)
+    response = await generate_voice_response(f"{prompt}\n{instruction}", history, context=scraped_context, language=state.get("language", "en"))
     state["messages"].append(AIMessage(content=response))
     
     # Re-route to closing or qualification depending on missing details

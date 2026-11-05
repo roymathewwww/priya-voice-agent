@@ -59,7 +59,15 @@ def transcribe_audio(audio_chunk: bytes, language: str | None = None) -> str:
         files={"file": ("chunk.wav", _wav_bytes(audio_chunk), "audio/wav")},
         data={
             "model": os.getenv("SARVAM_STT_MODEL", "saaras:v4"),
-            "language_code": _LANGUAGE_CODES.get((language or "en").lower(), "en-IN"),
+            # "unknown" = Sarvam detects the language itself. Passing the call's current
+            # language (en-IN at the start) made Marathi come back translated into English and
+            # Hindi come back romanized, so the agent never saw that the caller switched.
+            # SARVAM_STT_FORCE_SESSION_LANGUAGE=true restores the old behaviour.
+            "language_code": (
+                _LANGUAGE_CODES.get((language or "en").lower(), "en-IN")
+                if os.getenv("SARVAM_STT_FORCE_SESSION_LANGUAGE", "false").strip().lower() == "true"
+                else "unknown"
+            ),
             "mode": "transcribe",
             "keyterms": json.dumps(KEYTERMS),
         },

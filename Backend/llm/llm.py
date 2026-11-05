@@ -336,6 +336,16 @@ _NEHA_PERSONA = (
 )
 
 
+def _finetuned_can_answer(messages: List[Dict[str, str]], language: str | None = None) -> bool:
+    """The fine-tuned model was trained on English/Hinglish replies and its Kaggle server
+    ignores our instructions, so Hindi or Marathi turns go to Groq, which follows the
+    LANGUAGE rule and answers in Devanagari."""
+    if language in ("hi", "mr"):
+        return False
+    last_user = next((m.get("content", "") for m in reversed(messages) if m.get("role") == "user"), "")
+    return not re.search(r"[ऀ-ॿ]", last_user or "")
+
+
 async def generate_voice_response(
     prompt: str,
     history: List[Dict[str, str]],
@@ -347,14 +357,16 @@ async def generate_voice_response(
     Generates a speech-optimized, human-like response from Priya.
     Language-aware: mirrors the user's language in every reply.
     """
-    from llm.language_utils import get_language_instruction
+    from llm.language_utils import get_language_instruction, get_language_label
     lang_directive = get_language_instruction(language)
 
     system_prompt = (
         f"{_NEHA_PERSONA}\n\n"
-        "LANGUAGE: Reply in English. Switch to Hindi or Marathi only if the caller says a complete sentence of 10+ "
-        "words entirely in that language. Stray words like 'haan', 'achha', 'theek', 'ji' or 'kya' are just speech "
-        "noise: ignore them and carry on in English.\n\n"
+        f"LANGUAGE: The caller is speaking {get_language_label(language)}. {lang_directive} Always reply in the "
+        "language of the caller's latest message: if they write in Hindi or Marathi (Devanagari), reply fully in "
+        "that language in Devanagari script; if they switch to English, switch back. Keep property names, BHK and "
+        "prices easy to say. A lone filler like 'haan', 'achha' or 'ok' doesn't change the language. Emotion and "
+        "[pause] cues stay in English inside the square brackets.\n\n"
         f"{prompt}"
     )
     if context:
@@ -367,7 +379,7 @@ async def generate_voice_response(
         messages.append({"role": msg["role"], "content": msg["content"]})
         
     # Route to fine-tuned Priya model first if enabled
-    if cfg.USE_FINETUNED_MODEL:
+    if cfg.USE_FINETUNED_MODEL and _finetuned_can_answer(messages, language):
         try:
             from llm.finetuned_provider import call_finetuned_model
             ft_res = await call_finetuned_model(
@@ -1225,7 +1237,7 @@ async def _async_call_groq_api(
     empty/failed output, same as a Groq failure would.
     """
     # Route text generation to fine-tuned model if enabled, but ALWAYS keep structured JSON extraction on Groq
-    if cfg.USE_FINETUNED_MODEL and not response_format:
+    if cfg.USE_FINETUNED_MODEL and not response_format and _finetuned_can_answer(messages):
         try:
             from llm.finetuned_provider import call_finetuned_model
             ft_res = await asyncio.wait_for(

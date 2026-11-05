@@ -300,6 +300,25 @@ class LanguageTracker:
         # Require higher confidence and longer utterances to avoid language-flipping on noise
         is_uncertain = (analysis.confidence < 0.70 or word_count < 4)
 
+        # A sentence written in Devanagari (Sarvam transcribes Hindi/Marathi speech in its own
+        # script) is unmistakable: follow it right away, even if short. Likewise a clear English
+        # sentence switches back. Only romanized/mixed text goes through the slower gates below.
+        clear_script_switch = None
+        if label in {"hi", "mr"} and analysis.devanagari_letters >= 6 and word_count >= 2:
+            clear_script_switch = label
+        elif (label == "en" and analysis.devanagari_letters == 0 and word_count >= 4
+              and analysis.confidence >= 0.85 and self.current_language in {"hi", "mr"}):
+            clear_script_switch = "en"
+        if clear_script_switch and clear_script_switch in allowed_languages and not is_noise:
+            if clear_script_switch != self.current_language:
+                logger.info("Language switched to %s (clear %s sentence)", clear_script_switch,
+                            "Devanagari" if clear_script_switch != "en" else "English")
+            self.current_language = clear_script_switch
+            self._determined = True
+            self._history.clear()
+            self._cooldown_turns_left = 0
+            return self.current_language, analysis
+
         if is_noise or is_uncertain:
             logger.info("Label classified as Noise/Uncertain. Skipping state updates.")
             return self.current_language, analysis
@@ -463,7 +482,7 @@ def analyze_user_text(text: str, fallback: str = "en") -> UserTextAnalysis:
     if hinglish_hits >= 3 or (hinglish_hits >= 2 and english_style_hits >= 2):
         return UserTextAnalysis(text, cleaned, "hinglish", 0.85, True, "clear_hinglish", latin_letters, devanagari_letters, unsupported_letters)
     # Single roman-hindi word is never enough to classify as Hindi — fall through to English
-    if effective_roman_hindi == 2 and english_style_hits == 0 and word_count >= 6:
+    if effective_roman_hindi == 2 and english_style_hits == 0 and len(cleaned.split()) >= 6:
         return UserTextAnalysis(text, cleaned, "hi", 0.72, True, "possible_roman_hindi", latin_letters, devanagari_letters, unsupported_letters)
     
     # C5 FIX: Removed the hinglish_hits == 1 check so single Hinglish filler words 
