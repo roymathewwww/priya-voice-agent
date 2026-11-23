@@ -308,12 +308,14 @@ def _stream_provider(
     # Only Cartesia has a laugh tag; any other engine would read it out.
     text = without_laughter(text)
     if provider == "sarvam":
-        return _load_provider(provider)(text, preferred_language, agent_id=agent_id, speaker=custom_voice)
+        return _load_provider(provider)(text, preferred_language, agent_id=agent_id, speaker=custom_voice, emotion=emotion)
     if provider == "smallest":
         # Pass speaker / voice_id for male/female selection
         return _load_provider(provider)(text, preferred_language, agent_id=agent_id, speaker=custom_voice)
     if provider == "indic_parler":
         return _load_provider(provider)(text, preferred_language)
+    if provider == "edge":
+        return _load_provider(provider)(text, preferred_language, agent_id=agent_id, custom_voice=custom_voice, emotion=emotion)
     return _load_provider(provider)(text, preferred_language, agent_id=agent_id, custom_voice=custom_voice)
 
 
@@ -443,6 +445,7 @@ def generate_speech_stream(
                     cartesia_voice_id=cartesia_voice_id,
                     agent_id=agent_id,
                     custom_voice=custom_voice,
+                    emotion=emotion,
                 ):
                     if chunk:
                         yield chunk

@@ -167,3 +167,27 @@ def sentence_pairs(expressive: str, split: Callable[[str], list[str]]) -> list[t
             spoken = f"[{current}] {spoken}"
         pairs.append((clean, spoken))
     return pairs
+
+
+# How each emotion is delivered by voice engines that have no emotion control of their own
+# (Edge, Sarvam): a sentence's speed, pitch and loudness move the way a person's voice does.
+# rate/volume are percentage changes, pitch is in Hz, pace/temperature apply to Sarvam.
+_PROSODY = {
+    "excited":       {"rate": 9,  "pitch": 7,  "volume": 8,  "pace": 0.08,  "temperature": 0.95},
+    "enthusiastic":  {"rate": 8,  "pitch": 6,  "volume": 8,  "pace": 0.07,  "temperature": 0.95},
+    "happy":         {"rate": 5,  "pitch": 5,  "volume": 5,  "pace": 0.05,  "temperature": 0.9},
+    "surprised":     {"rate": 6,  "pitch": 9,  "volume": 6,  "pace": 0.05,  "temperature": 0.95},
+    "curious":       {"rate": 3,  "pitch": 4,  "volume": 0,  "pace": 0.02,  "temperature": 0.85},
+    "confident":     {"rate": 2,  "pitch": -1, "volume": 6,  "pace": 0.0,   "temperature": 0.75},
+    "grateful":      {"rate": -1, "pitch": 3,  "volume": 2,  "pace": -0.02, "temperature": 0.85},
+    "content":       {"rate": 0,  "pitch": 2,  "volume": 0,  "pace": 0.0,   "temperature": 0.8},
+    "calm":          {"rate": -5, "pitch": -2, "volume": -3, "pace": -0.06, "temperature": 0.7},
+    "contemplative": {"rate": -6, "pitch": -2, "volume": -3, "pace": -0.07, "temperature": 0.75},
+    "sympathetic":   {"rate": -7, "pitch": -3, "volume": -4, "pace": -0.08, "temperature": 0.8},
+    "apologetic":    {"rate": -6, "pitch": -4, "volume": -5, "pace": -0.07, "temperature": 0.8},
+}
+
+
+def prosody_for(emotion: str | None) -> dict:
+    """Speed/pitch/loudness changes for one sentence's emotion; {} when there's none."""
+    return dict(_PROSODY.get((emotion or "").strip().lower(), {}))

@@ -943,10 +943,13 @@ def generate_speech_stream(
     preferred_language: str | None = None,
     agent_id: str = "default",
     custom_voice: str | None = None,
+    emotion: str | None = None,
 ):
     """
     Synchronous wrapper that yields PCM16 bytes chunks sequentially.
     Uses language-aware and agent-aware voice selection for unique agent sounds.
+    `emotion` is the sentence's delivery cue ("excited", "sympathetic"...), voiced through
+    speed, pitch and loudness since Edge has no emotion control.
     """
     if not text or not text.strip():
         yield b""
@@ -958,6 +961,16 @@ def generate_speech_stream(
 
     # Select distinct persona voice, pitch, and rate for this agent
     voice, pitch, rate = _resolve_voice_params(preferred_language, agent_id, custom_voice)
+    volume = "+0%"
+    from tts.expression import prosody_for
+    feel = prosody_for(emotion)
+    if feel:
+        def _shift(value: str, delta: int, unit: str) -> str:
+            match = re.fullmatch(rf"([+-]?\d+){unit}", value or "")
+            return f"{(int(match.group(1)) if match else 0) + delta:+d}{unit}"
+        rate = _shift(rate, feel["rate"], "%")
+        pitch = _shift(pitch, feel["pitch"], "Hz")
+        volume = _shift(volume, feel["volume"], "%")
 
     # ── Text normalisation for faster-paced speech ──────────────────────
     try:
@@ -974,8 +987,8 @@ def generate_speech_stream(
         return
 
     try:
-        logger.info(f"[TTS] Started synthesis for text length: {len(text)}, voice: {voice}, pitch: {pitch}, rate: {rate}")
-        communicate = edge_tts.Communicate(text, voice, rate=rate, pitch=pitch)
+        logger.info(f"[TTS] Started synthesis for text length: {len(text)}, voice: {voice}, pitch: {pitch}, rate: {rate}, volume: {volume}, emotion: {emotion or '-'}")
+        communicate = edge_tts.Communicate(text, voice, rate=rate, pitch=pitch, volume=volume)
         
         async def _collect_mp3():
             try:

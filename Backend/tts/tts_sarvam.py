@@ -36,7 +36,10 @@ def prewarm() -> None:
     except requests.RequestException as exc:
         logger.debug("[SarvamTTS] prewarm failed: %s", exc)
 DEFAULT_MODEL = "bulbul:v3"
-DEFAULT_PACE = float(os.getenv("SARVAM_PACE", "0.95"))   # Calm, unhurried, perfectly audible conversational pace
+# 0.95 came out at ~127 words/min, slower than people talk on the phone; 1.15 is ~160-170.
+DEFAULT_PACE = float(os.getenv("SARVAM_PACE", "1.15"))
+# bulbul:v3 sampling temperature: higher gives livelier, more varied intonation (API default is lower).
+DEFAULT_TEMPERATURE = float(os.getenv("SARVAM_TEMPERATURE", "0.8"))
 SAMPLE_RATE = 24_000
 CHUNK_BYTES = 2048       # Halved from 4096 — first audio chunk arrives ~80ms sooner
 
@@ -147,6 +150,7 @@ def generate_speech_stream(
     preferred_language: str | None = None,
     agent_id: str = "default",
     speaker: str | None = None,
+    emotion: str | None = None,
 ) -> Iterator[bytes]:
     """
     Synthesize speech using Sarvam AI Bulbul V3 REST API.
@@ -173,6 +177,9 @@ def generate_speech_stream(
     target_lang = _resolve_language_code(preferred_language)
     sarvam_speaker = _resolve_speaker(resolved_speaker)
     clean_text = text.strip()
+    # The sentence's emotion cue moves its speed and liveliness (tts/expression.py).
+    from .expression import prosody_for
+    feel = prosody_for(emotion)
 
     # Part 1.4: Payload Construction
     payload = {
@@ -180,7 +187,8 @@ def generate_speech_stream(
         "target_language_code": target_lang,
         "speaker": sarvam_speaker,
         "model": DEFAULT_MODEL,
-        "pace": DEFAULT_PACE,
+        "pace": round(DEFAULT_PACE + feel.get("pace", 0.0), 2),
+        "temperature": feel.get("temperature", DEFAULT_TEMPERATURE),
         "speech_sample_rate": SAMPLE_RATE,
         "enable_preprocessing": True,
     }
