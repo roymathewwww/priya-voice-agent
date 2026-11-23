@@ -373,7 +373,8 @@ function NodeTypeBadge({ type }) {
   );
 }
 
-function FlowDiagram({ nodes, startId }) {
+/** The flow as a top-to-bottom list of steps. `activeNodeId` marks the step a live call is on. */
+export function FlowDiagram({ nodes, startId, activeNodeId = '', visitedIds = emptyList }) {
   const labelOf = (id) => nodes.find((node) => node.id === id)?.label || id;
   if (!nodes.length) return <div className="cc-faint" style={{ fontSize: 13 }}>No nodes in this flow yet.</div>;
   const connector = (
@@ -389,12 +390,24 @@ function FlowDiagram({ nodes, startId }) {
       {nodes.map((node, index) => (
         <div key={node.id}>
           {connector}
-          <div className="cc-tile" style={{ background: 'var(--color-white)', padding: 16, borderColor: node.id === startId ? 'var(--ink-700)' : undefined }}>
+          <div
+            className="cc-tile"
+            aria-current={node.id === activeNodeId ? 'step' : undefined}
+            style={{
+              background: node.id === activeNodeId ? 'var(--live-50)' : 'var(--color-white)',
+              padding: 16,
+              borderColor: node.id === activeNodeId ? 'var(--live-600)' : node.id === startId ? 'var(--ink-700)' : undefined,
+              boxShadow: node.id === activeNodeId ? '0 0 0 2px var(--live-100)' : undefined,
+              transition: 'background 0.3s ease, border-color 0.3s ease',
+            }}
+          >
             <div className="d-flex align-items-center gap-2 mb-2 flex-wrap">
               <span className="cc-timeline__marker position-static">{index + 1}</span>
               <span className="cc-strong">{node.label || node.id}</span>
               <NodeTypeBadge type={node.type} />
               {node.id === startId && <Badge tone="live">Start</Badge>}
+              {node.id === activeNodeId && <Badge tone="live" dot>Active now</Badge>}
+              {node.id !== activeNodeId && visitedIds.includes(node.id) && <Badge tone="paper">Done</Badge>}
             </div>
             {node.response_en && (
               <div className="cc-bubble cc-bubble--agent mb-2" style={{ maxWidth: '100%' }}>
@@ -431,7 +444,7 @@ function FlowDiagram({ nodes, startId }) {
   );
 }
 
-export default function FlowPreviewModal({ agent, preview, loading, error, onClose, onSave }) {
+export default function FlowPreviewModal({ agent, preview, loading, error, onClose, onSave, activeNodeId = '' }) {
   const steps = preview?.conversation_preview || emptyList;
   const editable = preview?.editable_flow;
   const graphNodes = preview?.graph?.nodes || emptyList;
@@ -657,6 +670,13 @@ export default function FlowPreviewModal({ agent, preview, loading, error, onClo
             ))}
           </div>
 
+          {preview.agent?.engine === 'suncity' && (
+            <Callout tone="info" title="Runs the built-in Suncity demo conversation">
+              Calls with this agent use the tuned Suncity Apartments script (greeting, discovery, qualification, site visit,
+              closing) and the fine-tuned model, not the steps below. Saving a flow edit, or changing the agent&apos;s script,
+              switches it to follow its own flow from the next call.
+            </Callout>
+          )}
           {saveError && <Callout tone="warn">{saveError}</Callout>}
           {!editMode && (
             <>
@@ -924,7 +944,7 @@ export default function FlowPreviewModal({ agent, preview, loading, error, onClo
                   />
                 </div>
                 {viewMode === 'diagram' ? (
-                  <FlowDiagram nodes={editableNodes} startId={previewStartId} />
+                  <FlowDiagram nodes={editableNodes} startId={previewStartId} activeNodeId={activeNodeId} />
                 ) : steps.length === 0 ? (
                   <div className="cc-faint" style={{ fontSize: 13 }}>No conversation steps in this flow yet.</div>
                 ) : (

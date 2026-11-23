@@ -49,7 +49,7 @@ logger = logging.getLogger("telephony.twilio")
 TWILIO_SAMPLE_RATE = 8000
 PROVIDER = "twilio"
 
-TranscriptCallback = Callable[[str, str], Awaitable[None]]
+TranscriptCallback = Callable[..., Awaitable[None]]  # (speaker, text, node)
 
 
 def _ensure_frame_attrs(frame) -> None:
@@ -253,7 +253,7 @@ class TwilioSink(FrameProcessor):
         elif isinstance(frame, TextFrame) and self.on_transcript and frame.text:
             speaker = "agent" if isinstance(frame, AgentTextFrame) else "user"
             try:
-                await self.on_transcript(speaker, frame.text)
+                await self.on_transcript(speaker, frame.text, getattr(frame, "node", None))
             except Exception as exc:
                 logger.error("[TWILIO SINK] transcript callback failed: %s", exc)
         await self.push_frame(frame, direction)
@@ -303,8 +303,13 @@ async def handle_twilio_stream(
 
     transcripts: list[dict] = []
 
-    async def on_transcript(speaker: str, text: str) -> None:
+    current_node: dict = {}
+
+    async def on_transcript(speaker: str, text: str, node: Optional[dict] = None) -> None:
         transcripts.append({"role": "assistant" if speaker == "agent" else "user", "content": text})
+        if node:
+            current_node.clear()
+            current_node.update(node)
         if db and campaign_id:
             await db.update_live_state(lead_uid, campaign_id, lead_name, "Talking", text, transcripts, PROVIDER)
         if ws_manager:
@@ -313,6 +318,7 @@ async def handle_twilio_stream(
                 campaign_id=campaign_id, lead_id=lead_uid, lead_name=lead_name,
                 status="Talking", snippet=text, transcripts=list(transcripts),
                 provider=PROVIDER, client_id=client_id,
+                agent_id=meta.get("agent_id") or "", node=current_node or None,
             )
 
     recorder = SessionRecorder(sample_rate=TWILIO_SAMPLE_RATE)
@@ -463,31 +469,30 @@ async def _persist_call_result(
     if not (db and campaign_id):
         return None
     try:
+        from call_results import build_call_result
+
         state_manager = getattr(llm, "state_manager", None)
-        data: dict = dict(getattr(state_manager, "conversation_data", {}) or {})
         history: list[dict] = list(getattr(llm, "history", []) or []) or transcripts
         voicemail = meta.get("answered_by") in MACHINE_ANSWERS
-        interested = "Yes" if (data.get("location") or data.get("intent_value")) else "No"
         lead_name = meta.get("lead_name") or "Caller"
         lead_uid = meta.get("lead_uid") or call_id
-        result = {
-            "name": lead_name,
-            "phone": meta.get("lead_phone") or meta.get("phone") or "",
-            "calledAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        result = build_call_result(
+            state_manager,
+            lead_name=lead_name,
+            phone=meta.get("lead_phone") or meta.get("phone") or "",
+            transcripts=history,
+            provider=PROVIDER,
+            duration_s=talk_seconds,
+            status="Voicemail" if voicemail else "Connected",
+        )
+        result.update({
             "duration": f"{int(round(talk_seconds))}s",
-            "status": "Voicemail" if voicemail else "Connected",
             "outcome": "voicemail" if voicemail else "completed",
-            "interested": "—" if voicemail else interested,
-            "budget": data.get("budget", "—"),
-            "callback": data.get("timeline") or data.get("callback") or "—",
-            "location": data.get("location", "—"),
-            "transcription": history,
-            "provider": PROVIDER,
-            "processed": True,
-            "lead_data": data,
             "recording_url": recording_url,
             "call_sid": meta.get("call_sid"),
-        }
+        })
+        if voicemail:
+            result["interested"] = "—"
         await db.append_call_result(campaign_id, result)
         await db.update_telephony_call(call_id, {
             "recording_url": recording_url or None,

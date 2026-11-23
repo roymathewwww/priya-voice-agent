@@ -35,6 +35,15 @@ def _resolve_schema(agent_id: str) -> str:
     return DEFAULT_SCHEMA
 
 
+def _spoken(text) -> str:
+    """The reply as the caller hears it: no [happy]/[pause] voice cues (tts/expression.py)."""
+    try:
+        from tts.expression import strip_cues
+        return strip_cues(text or "").strip()
+    except Exception:
+        return str(text or "").strip()
+
+
 async def simulate_human_response(agent_text: str, lead_name: str) -> str:
     """
     Simulates a realistic human reply for non-demo production testing.
@@ -159,7 +168,10 @@ async def run_campaign(
         # Load schema fresh from disk (auto-reload)
         state_manager = StateManager(agent_schema_path)
         state_manager.reset_state()
+        state_manager.conversation_data["name"] = lead_name
+        state_manager.conversation_data["lead_name"] = lead_name
         transcripts: list[dict] = []
+        history: list[dict] = []
 
         # ── Connect ────────────────────────────────────────────────────────
         await ws_manager.send_call_event(
@@ -169,13 +181,16 @@ async def run_campaign(
         )
 
         # ── AI Greeting ────────────────────────────────────────────────────
-        response = await generate_response(
+        # generate_response returns (reply, call_should_end).
+        response, _ = await generate_response(
             "[System: The call has just been connected.]",
             [],
             state_manager=state_manager,
             allow_transition=False,
         )
+        response = _spoken(response)
         transcripts.append({"role": "assistant", "content": response})
+        history.append({"role": "assistant", "content": response})
         await db.update_live_state(
             lead_uid, campaign_id, lead_name, "Talking", response, transcripts, telephony_provider
         )
@@ -188,7 +203,7 @@ async def run_campaign(
 
         # ── Conversation Loop ──────────────────────────────────────────────
         turns = 0
-        while not state_manager.is_terminal_node() and turns < 12:
+        while turns < 12:
             await asyncio.sleep(random.uniform(0.8, 2.0))  # Human think time
 
             user_text = await simulate_human_response(response, lead_name)
@@ -203,12 +218,15 @@ async def run_campaign(
                 provider=telephony_provider, client_id=client_id,
             )
 
-            response = await generate_response(user_text, [], state_manager=state_manager)
+            response, call_ends = await generate_response(user_text, history, state_manager=state_manager)
+            response = _spoken(response)
+            history.append({"role": "user", "content": user_text})
             if not response:
                 turns += 1
                 continue
 
             transcripts.append({"role": "assistant", "content": response})
+            history.append({"role": "assistant", "content": response})
             await db.update_live_state(
                 lead_uid, campaign_id, lead_name, "Talking", response, transcripts, telephony_provider
             )
@@ -220,26 +238,20 @@ async def run_campaign(
             )
             turns += 1
 
-            if getattr(state_manager, "_session_ended", False):
+            if call_ends or getattr(state_manager, "_session_ended", False):
                 break
 
         # ── Record result ──────────────────────────────────────────────────
-        data = getattr(state_manager, "conversation_data", {}) or {}
-        result = {
-            "name":         lead_name,
-            "phone":        phone,
-            "calledAt":     datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "duration":     f"{turns * 12}s",
-            "status":       "Connected",
-            "interested":   "Yes" if data.get("location") else "No",
-            "budget":       data.get("budget", "—"),
-            "callback":     data.get("timeline", "—"),
-            "location":     data.get("location", "—"),
-            "transcription": transcripts,
-            "provider":     telephony_provider,
-            "processed":    True,
-            "lead_data":    data,
-        }
+        from call_results import build_call_result
+
+        result = build_call_result(
+            state_manager,
+            lead_name=lead_name,
+            phone=phone,
+            transcripts=transcripts,
+            provider=telephony_provider,
+        )
+        result["duration"] = f"{turns * 12}s"
         await db.append_call_result(campaign_id, result)
         await db.update_live_state(
             lead_uid, campaign_id, lead_name, "Completed", "Call ended", transcripts, telephony_provider

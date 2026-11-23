@@ -235,6 +235,9 @@ def prewarm(provider_override: str | None = None, agent_id: str = "default") -> 
     if provider == "cartesia":
         from .cloud_tts_client import prewarm_connection
         prewarm_connection()
+    elif provider == "sarvam":
+        from .tts_sarvam import prewarm as sarvam_prewarm
+        sarvam_prewarm()
 
 
 def _load_provider(provider: str):

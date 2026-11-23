@@ -43,7 +43,8 @@ export const CLIENT_NAV = [
   {
     group: 'Workspace',
     items: [
-      { label: 'Dashboard', path: '/client-dashboard', icon: Home, description: 'Agents marketplace and recent activity' },
+      { label: 'Dashboard', path: '/client-dashboard', icon: Home, description: 'Your agents, demo agents and recent activity' },
+      { label: 'My Agents', path: '/agents', icon: Bot, description: 'Create, edit, test and QA your agents' },
       { label: 'Demo Campaign', path: '/demo', icon: PlaySquare, description: 'Run a live demo call in your browser' },
       { label: 'Talk Live', path: '/talk-live', icon: Mic, description: 'Sandbox-test your assigned agent' },
       { label: 'Call Results', path: '/results', icon: BarChart3, description: 'Outcomes, hot leads and transcripts' },

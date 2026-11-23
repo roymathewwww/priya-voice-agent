@@ -1,5 +1,5 @@
 'use client';
-import { createContext, useContext, useState, useEffect } from 'react';
+import { createContext, useCallback, useContext, useState, useEffect } from 'react';
 import { auth } from '../lib/firebase';
 import {
   onAuthStateChanged,
@@ -47,6 +47,7 @@ export const AuthProvider = ({ children }) => {
   const [firebaseUser, setFirebaseUser] = useState(null);
   const [activeClient, setActiveClient] = useState('');
   const [clientAssignment, setClientAssignment] = useState(null);
+  const [assignmentVersion, setAssignmentVersion] = useState(0);
   const [loading, setLoading] = useState(true);            // prevents flash of login page
   const API = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
@@ -86,7 +87,10 @@ export const AuthProvider = ({ children }) => {
     return () => {
       cancelled = true;
     };
-  }, [API, currentRole, firebaseUser]);
+  }, [API, currentRole, firebaseUser, assignmentVersion]);
+
+  // Re-read the client's agents after one is created, edited or deleted.
+  const refreshClientAssignment = useCallback(() => setAssignmentVersion((v) => v + 1), []);
 
   // Kept for backward-compat (DashboardLayout calls logout())
   const logout = async () => {
@@ -124,6 +128,7 @@ export const AuthProvider = ({ children }) => {
         logout,
         firebaseUser,
         clientAssignment,
+        refreshClientAssignment,
         user,
         loading,
       }}

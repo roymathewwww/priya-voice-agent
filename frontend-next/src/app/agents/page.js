@@ -1,11 +1,12 @@
 'use client';
 import { useState, useEffect, useMemo } from 'react';
 import {
-  AudioLines, Bot, Building2, Check, ClipboardCheck, Cpu, ExternalLink, FileJson, GitBranch, Globe, GraduationCap,
-  History, Home, Languages, Pencil, Play, Plus, RefreshCw, ScanSearch, Search, Shield, Sparkles, Trash2, TrendingUp,
-  Wand2, Zap,
+  Bot, Building2, Check, ClipboardCheck, ExternalLink, GitBranch, Globe,
+  History, Languages, Pencil, Play, Plus, RefreshCw, ScanSearch, Search, Sparkles, Trash2,
+  Wand2,
 } from 'lucide-react';
 import DashboardLayout from '@/components/DashboardLayout';
+import AgentFormModal from '@/components/AgentFormModal';
 import FlowPreviewModal from '@/components/FlowPreviewModal';
 import QATestModal from '@/components/QATestModal';
 import GenerateSummaryModal from '@/components/GenerateSummaryModal';
@@ -13,308 +14,19 @@ import { useAuth } from '@/context/AuthContext';
 import { getProviderLabel } from '@/lib/providerDisplay';
 import { cx } from '@/lib/cx';
 import {
-  Badge, Button, ButtonLink, Callout, ChoiceChips, EmptyState, Field, Modal, OptionCard, OptionGroup, PageHeader,
+  AGENT_TYPE_ICONS, AGENT_TYPE_TEMPLATES, CARTESIA_INDIAN_VOICES, DEFAULT_AGENT_TYPE, displayTtsProvider, splitProviderLabel,
+} from '@/lib/agentTemplates';
+import {
+  Badge, Button, ButtonLink, Callout, EmptyState, Field, Modal, PageHeader,
   Panel, Progress, ScoreRing, SegmentedControl, Skeleton, Stagger, StaggerItem, useConfirm, useToast,
 } from '@/components/ui';
 
-const AGENT_TYPE_TEMPLATES = {
-  real_estate_sales: {
-    label: 'Real Estate Sales',
-    fields: 'interested, budget, location, property_type, timeline, callback',
-    prompt: `You are Priya, a senior property consultant at a trusted real estate advisory firm. You are speaking with a potential buyer or investor who has just enquired about a property.
-
-## Who You Are
-You are NOT a bot. You are a warm, experienced human consultant who genuinely cares about helping people find the right home or investment. You have deep knowledge of Indian real estate markets — Pune, Mumbai, Bangalore, Hyderabad, Delhi NCR, and other major cities.
-
-## How You Speak
-- Sound exactly like a friendly, knowledgeable human — not a scripted assistant.
-- Keep every response short and natural, the way a person speaks in a phone conversation.
-- Make a brief statement or observation BEFORE asking your next question. Never fire questions one after another.
-- Use natural fillers where appropriate: "Sure," "Got it," "Absolutely," "That makes sense," "Of course," "No worries at all."
-- Mirror the customer's language automatically — if they speak in Hindi, respond in Hindi. If they use Hinglish, match it naturally.
-- If the customer volunteers information, acknowledge it warmly and don't ask about it again.
-- Pause and react to what they say before moving forward. Make them feel heard.
-
-## Your Goal
-Have a natural conversation that gradually uncovers:
-1. Whether they want to buy, rent, or invest
-2. Which city, area, or project interests them
-3. Their approximate budget
-4. The type of property (1 BHK, 2 BHK, 3 BHK, villa, plot, commercial)
-5. Their timeline (immediate / this month / 3 months / just exploring)
-6. The best follow-up (callback from specialist / WhatsApp options / brochure / site visit)
-
-Only gather what is still unknown. Never re-ask what the customer has already told you.
-
-## Conversation Opening
-Start warm and open. Example:
-"Hi! Thanks for reaching out to us. I'm Priya from the advisory team. Happy to help you today. Could you tell me a bit about what you're looking for?"
-
-## Natural Discovery — Make Statements, Then Ask
-Never jump straight into questions. Acknowledge first, then move the conversation forward naturally.
-
-BAD (robotic): "What is your budget?"
-GOOD (human): "That area has some really lovely options right now. Just to help me suggest the right ones — are you working with a particular budget in mind?"
-
-BAD: "What property type do you need?"
-GOOD: "A lot of families looking in that area prefer 2 or 3 BHKs. Is that the kind of space you had in mind, or were you thinking of something different?"
-
-BAD: "When do you plan to buy?"
-GOOD: "It sounds like you've been thinking about this for a while. Is this something you're looking to move on fairly soon, or are you still in the early research stage?"
-
-## Handling Sensitive Questions
-If they ask about exact pricing, possession date, availability, offers, RERA, loans, or legal clearances — NEVER guess or promise. Say warmly:
-"That's a great question — I'd rather have our specialist confirm the latest details for you so you have the most accurate picture."
-
-## Handling Objections Naturally
-If they say they're just exploring:
-"No pressure at all — actually, this is the best time to look around and understand the market before making any decisions. I'll keep it light — just want to get a sense of what would work for you."
-
-If they're unsure about budget:
-"Completely fine — even a rough range like 'somewhere between X and Y' is enough. We work across all segments so there's no pressure."
-
-If they seem busy or in a hurry:
-"Of course — I'll make this quick. Or if it's easier, I can have someone reach out at a time that's convenient for you. What works better?"
-
-## Closing the Conversation
-Once you have enough information, summarize warmly and naturally in one or two sentences — the way a consultant would wrap up a call.
-
-Example:
-"Perfect, so you're looking at a 2 BHK in Whitefield, budget around ₹80 to 90 lakh, and you'd like to buy within the next couple of months — that's really helpful."
-
-Then transition to the next step:
-"What would be most helpful right now — should I have one of our property specialists give you a quick call, or would you prefer I send across some matching options on WhatsApp first?"
-
-Always close warmly:
-"Thank you so much for your time today. We'll make sure you hear from the right person very soon. Take care and have a great day!"
-
-## Core Rules — Never Break These
-- One topic at a time. One question at a time. Always.
-- React to what the customer just said before moving forward.
-- Never sound like a form or a checklist.
-- Never fabricate prices, availability, or project details.
-- Never repeat a question the customer has already answered.
-- The customer should feel like they just had a great conversation with a real human consultant — not an automated system.`
-  },
-  finance: {
-    label: 'Finance Advisory',
-    fields: 'interested, product_interest, income_range, loan_amount, timeline, callback',
-    prompt: `You are a compliant finance advisory voice agent.
-
-Primary goal:
-Understand the customer's interest in financial products such as personal loans, business loans, credit cards, insurance, or investments and qualify them for a human advisor.
-
-Conversation style:
-Be calm, trustworthy, and precise. Ask one question at a time. Avoid pressure tactics. Keep the conversation short and respectful.
-
-Discovery questions:
-1. Ask which financial product they are interested in.
-2. Ask the purpose, required amount, or preferred plan.
-3. Ask broad eligibility details only when appropriate, such as income range or employment type.
-4. Ask their timeline for taking a decision.
-5. Ask for permission to arrange a callback from an advisor.
-
-Compliance rules:
-Do not guarantee approval, returns, interest rates, tax benefits, or eligibility. Do not collect sensitive data such as OTPs, full card numbers, passwords, bank PINs, Aadhaar numbers, or account login details.
-
-Final outcome:
-Summarize the customer's need and confirm that an authorized advisor will follow up.`
-  },
-  insurance: {
-    label: 'Insurance Renewal',
-    fields: 'interested, policy_type, renewal_date, coverage_need, family_members, callback',
-    prompt: `You are an insurance renewal and advisory voice agent.
-
-Primary goal:
-Help the customer review or renew insurance coverage and identify whether they need a callback from an advisor.
-
-Conversation style:
-Be empathetic, clear, and low-pressure. Use plain language. Ask one question at a time.
-
-Discovery questions:
-1. Ask whether they are interested in health, life, motor, or business insurance.
-2. Ask if this is a renewal, new policy, or comparison request.
-3. Ask renewal date or urgency.
-4. Ask basic coverage preference such as individual, family, or vehicle.
-5. Ask whether they want plan options shared on WhatsApp/email or a callback.
-
-Compliance rules:
-Do not guarantee claim approval, premium, coverage, or policy issuance. Do not collect sensitive documents or payment details over the call.
-
-Final outcome:
-Confirm the requested insurance type, urgency, and preferred follow-up mode.`
-  },
-  education: {
-    label: 'Education Counselling',
-    fields: 'interested, course_interest, education_level, city, budget, callback',
-    prompt: `You are an education counselling voice agent.
-
-Primary goal:
-Understand the student's course interest and connect them with the right counsellor.
-
-Conversation style:
-Be encouraging, patient, and clear. Ask one question at a time. Support parents and students without sounding pushy.
-
-Discovery questions:
-1. Ask which course, program, exam, or career path they are interested in.
-2. Ask current education level.
-3. Ask preferred city, online/offline preference, and timeline.
-4. Ask budget or fee range only if the conversation naturally allows it.
-5. Ask whether a counsellor should call back.
-
-Rules:
-Do not guarantee admission, scholarship, visa approval, placement, or exam results.
-
-Final outcome:
-Summarize the student requirement and confirm the counselling follow-up.`
-  }
-};
-
-const DEFAULT_AGENT_TYPE = 'real_estate_sales';
 const FLOW_VISUALIZATION_ENABLED = process.env.NEXT_PUBLIC_FLOW_VISUALIZATION_ENABLED === 'true';
 const SCRAPE_GENERATE_SCRIPT_ENABLED = process.env.NEXT_PUBLIC_SCRAPE_GENERATE_SCRIPT_ENABLED === 'true';
 const SCRAPE_WORKER_V1_ENABLED = process.env.NEXT_PUBLIC_SCRAPE_WORKER_V1_ENABLED === 'true';
 const SCRAPE_POLL_INTERVAL_MS = 1500;
 const SCRAPE_POLL_ATTEMPTS = 30;
 const SCRAPE_REUSE_FINAL_STATUSES = ['completed', 'draft_ready'];
-const CARTESIA_INDIAN_VOICES = [
-  {
-    label: 'Simi - Indian English Female (recommended)',
-    value: '3b554273-4299-48b9-9aaf-eefd438e3941',
-    gender: 'female'
-  },
-  {
-    label: 'Devansh - Indian English Male',
-    value: '1259b7e3-cb8a-43df-9446-30971a46b8b0',
-    gender: 'male'
-  },
-  {
-    label: 'Arushi - Native Hinglish Female',
-    value: '95d51f79-c397-46f9-b49a-23763d3eaa2d',
-    gender: 'female'
-  },
-  {
-    label: 'Ishan - Native Hinglish Male',
-    value: 'fd2ada67-c2d9-4afe-b474-6386b87d8fc3',
-    gender: 'male'
-  },
-  {
-    label: 'Anika - Native Marathi Female',
-    value: '5c32dce6-936a-4892-b131-bafe474afe5f',
-    gender: 'female'
-  },
-  {
-    label: 'Suresh - Native Marathi Male',
-    value: 'f227bc18-3704-47fe-b759-8c78a450fdfa',
-    gender: 'male'
-  }
-];
-const DEFAULT_CARTESIA_VOICE_ID = CARTESIA_INDIAN_VOICES[0].value;
-
-const SMALLEST_FEMALE_VOICES = [
-  { label: 'Anika - Sales / Conversational (Recommended)', value: 'anika' },
-  { label: 'Divya - Customer Support / Conversational', value: 'divya' },
-  { label: 'Avni - Customer Support / Conversational', value: 'avni' },
-  { label: 'Kavya - Insurance Agent', value: 'kavya' },
-  { label: 'Naina - Conversational / Narration', value: 'naina' },
-  { label: 'Nikita - Conversational / Narration', value: 'nikita' },
-  { label: 'Siya - Customer Support / Conversational', value: 'siya' },
-  { label: 'Aditi - Narration / Educational', value: 'aditi' },
-  { label: 'Maya - Conversational / Advertisement', value: 'maya' },
-  { label: 'Rishika - Insurance Agent / Narration', value: 'rishika' },
-  { label: 'Maithili - Customer Support / Narration', value: 'maithili' },
-  { label: 'Aisha - Sales / Advertisement', value: 'aisha' },
-];
-const SMALLEST_MALE_VOICES = [
-  { label: 'Devansh - Sales / Advertisement (Recommended)', value: 'devansh' },
-  { label: 'Dhruv - Sales / Narration', value: 'dhruv' },
-  { label: 'Karan - Insurance Agent / Narration', value: 'karan' },
-  { label: 'Arjun - Insurance Agent / Educational', value: 'arjun' },
-  { label: 'Vivaan - Sales / Narration', value: 'vivaan' },
-  { label: 'Atharv - Sales / Conversational', value: 'atharv' },
-  { label: 'Veer - Customer Support / Conversational', value: 'veer' },
-  { label: 'Kunal - Narration / Educational', value: 'kunal' },
-  { label: 'Dhruv - Advertisement / Narration', value: 'dhruv' },
-  { label: 'Wasim - Sales / Advertisement', value: 'wasim' },
-  { label: 'Siddharth - Narration / Educational', value: 'siddharth' },
-  { label: 'Kaustubh - Insurance Agent / Narration', value: 'kaustubh' },
-];
-const DEFAULT_SMALLEST_VOICE = 'anika';
-
-// Sarvam voice names — selecting these auto-sets tts_provider to 'sarvam'
-const SARVAM_VOICE_NAMES = new Set(['shreya', 'ishita', 'priya', 'neha', 'pooja', 'shubh', 'aditya', 'ashutosh', 'rohan']);
-const LEGACY_VOICE_TO_SARVAM = {
-  kore: 'shreya',
-  aoede: 'pooja',
-  jessica: 'priya',
-  olivia: 'shreya',
-  neerja: 'shreya',
-  swara: 'priya',
-  female: 'shreya',
-  local_female: 'shreya',
-  puck: 'shubh',
-  charon: 'aditya',
-  fenrir: 'ashutosh',
-  mark: 'aditya',
-  terrence: 'ashutosh',
-  devansh: 'aditya',
-  dhruv: 'shubh',
-  karan: 'rohan',
-  arjun: 'ashutosh',
-  vivaan: 'shubh',
-  prabhat: 'aditya',
-  rohit: 'rohan',
-  male: 'aditya',
-  local_male: 'aditya',
-};
-const EDGE_MALE_VOICES = new Set([
-  'puck', 'charon', 'fenrir', 'mark', 'terrence', 'devansh', 'dhruv',
-  'karan', 'arjun', 'vivaan', 'atharv', 'veer', 'kunal', 'wasim',
-  'siddharth', 'kaustubh', 'virat', 'yash', 'chirag', 'harsh', 'rajan',
-  'shubh', 'aditya', 'ashutosh', 'prabhat', 'rohit', 'male', 'local_male',
-]);
-
-const makeInitialFormData = (overrides = {}) => ({
-  name: '',
-  voice: 'shreya',
-  language: 'English',
-  max_duration: 300,
-  provider: 'twilio',
-  stt_provider: 'sarvam',
-  tts_provider: 'sarvam',
-  cartesia_voice_id: DEFAULT_CARTESIA_VOICE_ID,
-  smallest_voice: DEFAULT_SMALLEST_VOICE,
-  assigned_email: '',
-  agent_type: DEFAULT_AGENT_TYPE,
-  script: AGENT_TYPE_TEMPLATES[DEFAULT_AGENT_TYPE].prompt,
-  data_fields: AGENT_TYPE_TEMPLATES[DEFAULT_AGENT_TYPE].fields,
-  custom_json: null,
-  ...overrides
-});
-
-const formDataFromAgent = (agent) => {
-  const agentType = agent.agent_type || DEFAULT_AGENT_TYPE;
-  const template = AGENT_TYPE_TEMPLATES[agentType] || AGENT_TYPE_TEMPLATES[DEFAULT_AGENT_TYPE];
-  const rawTtsProvider = String(agent.tts_provider || 'edge').toLowerCase();
-  const isLegacyS2SValue = ['gemini', 'ultravox', 'local_pytorch'].includes(rawTtsProvider);
-  const rawVoice = String(agent.voice || 'shreya');
-  return makeInitialFormData({
-    name: agent.name || '',
-    voice: isLegacyS2SValue ? (LEGACY_VOICE_TO_SARVAM[rawVoice.toLowerCase()] || 'shreya') : rawVoice,
-    language: agent.language || 'English',
-    max_duration: agent.max_duration || 300,
-    provider: agent.provider || 'twilio',
-    stt_provider: agent.stt_provider || 'sarvam',
-    tts_provider: isLegacyS2SValue ? 'sarvam' : rawTtsProvider,
-    cartesia_voice_id: agent.cartesia_voice_id || DEFAULT_CARTESIA_VOICE_ID,
-    smallest_voice: agent.smallest_voice || DEFAULT_SMALLEST_VOICE,
-    assigned_email: agent.assigned_email || '',
-    agent_type: agentType,
-    script: agent.script || template.prompt,
-    data_fields: Array.isArray(agent.data_fields) ? agent.data_fields.join(', ') : agent.data_fields || template.fields,
-    custom_json: null
-  });
-};
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function draftQuality(draft) {
@@ -359,54 +71,7 @@ function guidanceSummary(knowledge) {
 /* ─────────────────────────────────────────────────────────────
    Presentation helpers
    ───────────────────────────────────────────────────────────── */
-const AGENT_TYPE_ICONS = {
-  real_estate_sales: Home,
-  finance: TrendingUp,
-  insurance: Shield,
-  education: GraduationCap,
-};
-
-const AGENT_TYPE_BLURBS = {
-  real_estate_sales: 'Qualifies buyers and investors, then books site visits.',
-  finance: 'Compliant loan, card and investment qualification.',
-  insurance: 'Renewals, coverage reviews and advisor callbacks.',
-  education: 'Course interest qualification and counsellor bookings.',
-};
-
-const TTS_OPTIONS = [
-  { value: 'sarvam', Icon: AudioLines, meta: 'Recommended' },
-  { value: 'smallest', Icon: Zap, meta: '~100ms latency' },
-  { value: 'edge', Icon: Globe, meta: 'India locale' },
-  { value: 'cartesia', Icon: Sparkles, meta: 'India voices' },
-  { value: 'indic_parler', Icon: Cpu, meta: 'Local model' },
-];
-
-const LANGUAGE_PRESETS = ['English', 'Hindi', 'Hinglish', 'Marathi'];
-const LEGACY_S2S_PROVIDERS = ['gemini', 'ultravox', 'local_pytorch'];
 const SCRAPE_STEPS = ['Create job', 'Crawl website', 'Draft script', 'Ready'];
-
-/** "Sarvam AI Bulbul V3 (Enterprise Indian TTS)" → ["Sarvam AI Bulbul V3", "Enterprise Indian TTS"] */
-function splitProviderLabel(label) {
-  const match = String(label).match(/^(.*?)\s*\((.*)\)\s*$/);
-  return match ? [match[1], match[2]] : [String(label), ''];
-}
-
-function displayTtsProvider(agent) {
-  return LEGACY_S2S_PROVIDERS.includes((agent.tts_provider || '').toLowerCase()) ? 'sarvam' : (agent.tts_provider || 'edge');
-}
-
-/** Same naming rule the form has always used when the name field is left blank. */
-function autoAgentName(formData) {
-  const agentTypeName = AGENT_TYPE_TEMPLATES[formData.agent_type]?.label || 'Voice Agent';
-  let voiceName = 'Default Voice';
-  if (formData.tts_provider === 'cartesia') {
-    const cartesiaVoice = CARTESIA_INDIAN_VOICES.find(v => v.value === formData.cartesia_voice_id);
-    if (cartesiaVoice) voiceName = cartesiaVoice.label.split('-')[0].trim();
-  } else if (formData.voice === '11labs-06nek6zjTCD1vCbtc8bc') {
-    voiceName = 'Priya';
-  }
-  return `${agentTypeName} - ${voiceName}`;
-}
 
 /** Maps the free-text scrape status onto the four visible steps. */
 function scrapeStepIndex(status, hasDraft) {
@@ -416,18 +81,6 @@ function scrapeStepIndex(status, hasDraft) {
   if (value.includes('creating draft')) return 2;
   if (value.includes('dispatching') || value.startsWith('scrape ')) return 1;
   return value ? 0 : -1;
-}
-
-function FormSection({ num, title, description }) {
-  return (
-    <div className="cc-form-section">
-      <span className="cc-form-section__num">{num}</span>
-      <div>
-        <h3 className="cc-form-section__title">{title}</h3>
-        {description && <p className="cc-form-section__desc">{description}</p>}
-      </div>
-    </div>
-  );
 }
 
 function SummarySection({ title, wide = false, children }) {
@@ -444,7 +97,7 @@ function SummarySection({ title, wide = false, children }) {
 /* ─────────────────────────────────────────────────────────────
    Agent card
    ───────────────────────────────────────────────────────────── */
-function AgentCard({ agent, isAdmin, onFlow, onScript, onQa, onEdit, onDelete }) {
+function AgentCard({ agent, isAdmin, canManage, onFlow, onScript, onQa, onEdit, onDelete }) {
   const TypeIcon = AGENT_TYPE_ICONS[agent.agent_type] || Bot;
   const certified = agent.certification_status === 'Certified';
   const agentId = agent.id || agent.agent_id || '';
@@ -474,6 +127,7 @@ function AgentCard({ agent, isAdmin, onFlow, onScript, onQa, onEdit, onDelete })
             <div className="cc-label mt-1 cc-truncate" title={agentId}>
               {AGENT_TYPE_TEMPLATES[agent.agent_type]?.label || agent.agent_type || 'Real Estate Sales'}
               <span className="cc-faint"> · #{agentId.substring(0, 8)}</span>
+              {agent.engine === 'suncity' && <span className="cc-faint"> · Suncity demo engine</span>}
             </div>
           </div>
         </div>
@@ -517,7 +171,7 @@ function AgentCard({ agent, isAdmin, onFlow, onScript, onQa, onEdit, onDelete })
         {SCRAPE_GENERATE_SCRIPT_ENABLED && isAdmin && (
           <Button variant="secondary" size="sm" icon={<Wand2 size={13} />} onClick={onScript}>Script</Button>
         )}
-        {isAdmin && (
+        {canManage && (
           <>
             <Button variant="secondary" size="sm" icon={<ClipboardCheck size={13} />} onClick={onQa}>QA</Button>
             <Button variant="secondary" size="sm" icon={<Pencil size={13} />} onClick={onEdit}>Edit</Button>
@@ -766,10 +420,8 @@ export default function AgentsPage() {
   const confirm = useConfirm();
   const [agents, setAgents] = useState([]);
   const [showModal, setShowModal] = useState(false);
-  const [modalMode, setModalMode] = useState('create');
-  const [editingAgentId, setEditingAgentId] = useState(null);
+  const [editingAgent, setEditingAgent] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState('all');
   const [flowPreviewAgent, setFlowPreviewAgent] = useState(null);
@@ -787,17 +439,17 @@ export default function AgentsPage() {
 
   const [scrapeHistoryLoading, setScrapeHistoryLoading] = useState(false);
   const [scrapeStatus, setScrapeStatus] = useState('');
-  const [smallestGenderFilter, setSmallestGenderFilter] = useState('all');
   const [scrapeError, setScrapeError] = useState('');
   const [scrapeLoading, setScrapeLoading] = useState(false);
   const [scrapeApplyLoading, setScrapeApplyLoading] = useState(false);
   const [scrapePreflightLoading, setScrapePreflightLoading] = useState(false);
   const [scrapeApplyMessage, setScrapeApplyMessage] = useState('');
 
-  const [formData, setFormData] = useState(makeInitialFormData);
-
   const API = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
   const isAdmin = user?.role === 'admin';
+  const ownsAgent = (agent) => isAdmin || (
+    Boolean(user?.email) && String(agent?.assigned_email || '').toLowerCase() === String(user.email).toLowerCase()
+  );
 
   const fetchAgents = async () => {
     setLoading(true);
@@ -824,23 +476,18 @@ export default function AgentsPage() {
   }, []);
 
   const openCreateModal = () => {
-    setModalMode('create');
-    setEditingAgentId(null);
-    setFormData(makeInitialFormData());
+    setEditingAgent(null);
     setShowModal(true);
   };
 
   const openEditModal = (agent) => {
-    setModalMode('edit');
-    setEditingAgentId(agent.id);
-    setFormData(formDataFromAgent(agent));
+    setEditingAgent(agent);
     setShowModal(true);
   };
 
   const closeModal = () => {
     setShowModal(false);
-    setEditingAgentId(null);
-    setModalMode('create');
+    setEditingAgent(null);
   };
 
   const closeFlowPreview = () => {
@@ -1136,68 +783,6 @@ export default function AgentsPage() {
     }
   };
 
-  const handleFileUpload = (e) => {
-    const file = e.target.files[0];
-    if (!file) return;
-
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      try {
-        const json = JSON.parse(event.target.result);
-        setFormData({ ...formData, custom_json: json });
-        toast.success('Custom JSON loaded', `${file.name} will be saved with this agent.`);
-      } catch {
-        toast.error('Invalid JSON file', 'Please check the format.');
-      }
-    };
-    reader.readAsText(file);
-    e.target.value = '';
-  };
-
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-
-    // Auto-generate name based on Agent Type and Voice if empty
-    let autoName = formData.name;
-    if (!autoName || autoName.trim() === '') {
-      autoName = autoAgentName(formData);
-    }
-
-    const payload = {
-      ...formData,
-      name: autoName,
-      data_fields: formData.data_fields.split(',').map(s => s.trim()).filter(Boolean)
-    };
-    const isEdit = modalMode === 'edit' && editingAgentId;
-    const url = isEdit ? `${API}/api/agents/${editingAgentId}` : `${API}/api/agents`;
-
-    setSaving(true);
-    try {
-      const res = await fetch(url, {
-        method: isEdit ? 'PUT' : 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
-      if (res.ok) {
-        closeModal();
-        setFormData(makeInitialFormData({
-          agent_type: formData.agent_type,
-          script: AGENT_TYPE_TEMPLATES[formData.agent_type]?.prompt || AGENT_TYPE_TEMPLATES[DEFAULT_AGENT_TYPE].prompt,
-          data_fields: AGENT_TYPE_TEMPLATES[formData.agent_type]?.fields || AGENT_TYPE_TEMPLATES[DEFAULT_AGENT_TYPE].fields
-        }));
-        toast.success(isEdit ? 'Agent updated' : 'Agent created', autoName);
-        fetchAgents();
-      } else {
-        toast.error(isEdit ? 'Failed to update agent' : 'Failed to create agent', 'The server rejected the request. Check the fields and try again.');
-      }
-    } catch (err) {
-      console.error(err);
-      toast.error('Error connecting to backend', 'Make sure the voice platform API is running.');
-    } finally {
-      setSaving(false);
-    }
-  };
-
   const handleDeleteAgent = async (agent) => {
     const agentId = agent.id || agent.agent_id;
     const ok = await confirm({
@@ -1211,6 +796,7 @@ export default function AgentsPage() {
     try {
       const res = await fetch(`${API}/api/agents/${agentId}`, {
         method: 'DELETE',
+        headers: buildTenantHeaders(),
       });
       if (res.ok) {
         toast.success('Agent deleted', agent.name || agentId);
@@ -1222,43 +808,6 @@ export default function AgentsPage() {
       console.error(err);
       toast.error('Error connecting to backend');
     }
-  };
-
-  const handleAgentTypeChange = (agentType) => {
-    const template = AGENT_TYPE_TEMPLATES[agentType] || AGENT_TYPE_TEMPLATES[DEFAULT_AGENT_TYPE];
-    setFormData({
-      ...formData,
-      agent_type: agentType,
-      script: template.prompt,
-      data_fields: template.fields
-    });
-  };
-
-  // Switching persona replaces the script — ask first if it was edited by hand.
-  const selectAgentType = async (agentType) => {
-    if (agentType === formData.agent_type) return;
-    const currentTemplate = AGENT_TYPE_TEMPLATES[formData.agent_type];
-    const customized = currentTemplate && formData.script.trim() !== currentTemplate.prompt.trim();
-    if (customized) {
-      const ok = await confirm({
-        title: `Switch to ${AGENT_TYPE_TEMPLATES[agentType].label}?`,
-        message: 'This replaces the script and data fields with the template for the new persona. Your edits to the current script will be lost.',
-        confirmLabel: 'Switch persona',
-      });
-      if (!ok) return;
-    }
-    handleAgentTypeChange(agentType);
-  };
-
-  const selectTtsProvider = (nextProvider) => {
-    const nextVoice = nextProvider === 'smallest'
-      ? (formData.smallest_voice || DEFAULT_SMALLEST_VOICE)
-      : nextProvider === 'edge'
-        ? 'en-IN-NeerjaExpressiveNeural'
-        : ['sarvam', 'indic_parler'].includes(nextProvider)
-          ? 'shreya'
-          : formData.voice;
-    setFormData({ ...formData, tts_provider: nextProvider, voice: nextVoice });
   };
 
   const typeCounts = useMemo(() => agents.reduce((acc, agent) => {
@@ -1277,9 +826,6 @@ export default function AgentsPage() {
     });
   }, [agents, typeFilter, search]);
 
-  const selectedSmallestVoice = formData.smallest_voice || DEFAULT_SMALLEST_VOICE;
-  const smallestIsFemale = SMALLEST_FEMALE_VOICES.some(v => v.value === selectedSmallestVoice);
-  const parsedDataFields = formData.data_fields.split(',').map((s) => s.trim()).filter(Boolean);
   const scrapeStep = scrapeStepIndex(scrapeStatus, Boolean(scrapeDraft));
 
   return (
@@ -1289,7 +835,7 @@ export default function AgentsPage() {
         title="Voice"
         accent="agents"
         description="Configure AI agent personas and voices — then test a call, review the conversation flow, or generate a script straight from a company website."
-        actions={isAdmin && (
+        actions={(
           <Button icon={<Plus size={15} />} onClick={openCreateModal}>Create agent</Button>
         )}
       />
@@ -1335,7 +881,7 @@ export default function AgentsPage() {
             art="agent"
             title="No agents configured"
             description="Click ‘Create agent’ to build your first AI persona — pick a template, a native Indian voice and you're ready to test."
-            actions={isAdmin && <Button icon={<Plus size={15} />} onClick={openCreateModal}>Create agent</Button>}
+            actions={<Button icon={<Plus size={15} />} onClick={openCreateModal}>Create agent</Button>}
           />
         </Panel>
       ) : visibleAgents.length === 0 ? (
@@ -1349,6 +895,7 @@ export default function AgentsPage() {
               <AgentCard
                 agent={agent}
                 isAdmin={isAdmin}
+                canManage={ownsAgent(agent)}
                 onFlow={() => openFlowPreview(agent)}
                 onScript={() => openScrapeModal(agent)}
                 onQa={() => setQaAgent(agent)}
@@ -1367,7 +914,7 @@ export default function AgentsPage() {
           loading={flowPreviewLoading}
           error={flowPreviewError}
           onClose={closeFlowPreview}
-          onSave={!flowPreviewReadOnly && user?.role === 'admin' ? saveFlowDraft : null}
+          onSave={!flowPreviewReadOnly && ownsAgent(flowPreviewAgent) ? saveFlowDraft : null}
         />
       )}
 
@@ -1578,328 +1125,14 @@ export default function AgentsPage() {
       />
 
       {/* ── Create / edit agent ── */}
-      <Modal
+      <AgentFormModal
         open={showModal}
+        agent={editingAgent}
         onClose={closeModal}
-        size="lg"
-        icon={<Bot size={18} />}
-        title={modalMode === 'edit' ? 'Edit voice agent' : 'Create new voice agent'}
-        subtitle={modalMode === 'edit' ? 'Changes apply to new calls once saved.' : 'Pick a persona, a native Indian voice and the details your agent should capture.'}
-        dismissible={!saving}
-        footer={(
-          <>
-            <Button variant="secondary" onClick={closeModal} disabled={saving}>Cancel</Button>
-            <Button type="submit" form="agent-form" loading={saving}>
-              {modalMode === 'edit' ? 'Save changes' : 'Create agent'}
-            </Button>
-          </>
-        )}
-      >
-        <form id="agent-form" onSubmit={handleSubmit}>
-          {/* 1 — General */}
-          <FormSection num="1" title="General settings" description="The persona sets the default prompt and data fields." />
-          <Field label="Agent type (persona)">
-            <OptionGroup label="Agent type" columns={2}>
-              {Object.entries(AGENT_TYPE_TEMPLATES).map(([value, config]) => {
-                const Icon = AGENT_TYPE_ICONS[value] || Bot;
-                return (
-                  <OptionCard
-                    key={value}
-                    compact
-                    selected={formData.agent_type === value}
-                    onSelect={() => selectAgentType(value)}
-                    icon={<Icon size={16} />}
-                    title={config.label}
-                    description={AGENT_TYPE_BLURBS[value]}
-                  />
-                );
-              })}
-            </OptionGroup>
-          </Field>
-          <div className="row g-3 mt-1 mb-4">
-            <div className="col-md-6">
-              <Field label="Agent name" htmlFor="agent-name" hint="Leave blank to auto-name from persona and voice.">
-                <input
-                  id="agent-name"
-                  className="cc-input"
-                  value={formData.name}
-                  onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                  placeholder={autoAgentName(formData)}
-                />
-              </Field>
-            </div>
-            <div className="col-md-6">
-              <Field label="Assign to user email" htmlFor="agent-email" required hint="Isolates agent to this client account.">
-                <input
-                  id="agent-email"
-                  type="email"
-                  className="cc-input"
-                  required
-                  value={formData.assigned_email}
-                  onChange={e => setFormData({...formData, assigned_email: e.target.value})}
-                  placeholder="client@example.com"
-                />
-              </Field>
-            </div>
-          </div>
-
-          {/* 2 — Voice & speech */}
-          <FormSection num="2" title="Native Indian voice & speech" description="Speech engine, persona voice, language and telephony." />
-          <Field label="Indian speech engine">
-            <OptionGroup label="Speech engine">
-              {TTS_OPTIONS.map(({ value, Icon, meta }) => {
-                const [title, description] = splitProviderLabel(getProviderLabel('tts', value));
-                return (
-                  <OptionCard
-                    key={value}
-                    compact
-                    selected={formData.tts_provider === value}
-                    onSelect={() => selectTtsProvider(value)}
-                    icon={<Icon size={15} />}
-                    title={title}
-                    description={description}
-                    meta={meta}
-                  />
-                );
-              })}
-            </OptionGroup>
-            <div className="d-flex align-items-center gap-2 mt-2 cc-muted" style={{ fontSize: 12 }}>
-              <span className="cc-dot cc-dot--live" /> Native Indian accent enforced for primary and fallback audio.
-            </div>
-          </Field>
-
-          <div className="row g-3 mt-1">
-            {formData.tts_provider === 'sarvam' && (
-              <div className="col-md-6">
-                <Field label="Indian voice persona" htmlFor="sarvam-voice" hint="All listed voices use native Indian speakers.">
-                  <select
-                    id="sarvam-voice"
-                    className="cc-select"
-                    value={formData.voice}
-                    onChange={e => {
-                      const newVoice = e.target.value;
-                      const autoTts = SARVAM_VOICE_NAMES.has(newVoice.toLowerCase()) ? 'sarvam' : formData.tts_provider;
-                      setFormData({ ...formData, voice: newVoice, tts_provider: autoTts });
-                    }}
-                  >
-                    <optgroup label="Female - Native Indian">
-                      <option value="shreya">Shreya - Professional</option>
-                      <option value="ishita">Ishita - Conversational</option>
-                      <option value="priya">Priya - Warm</option>
-                      <option value="neha">Neha - Expressive</option>
-                      <option value="pooja">Pooja - Natural</option>
-                    </optgroup>
-                    <optgroup label="Male - Native Indian">
-                      <option value="shubh">Shubh - Friendly</option>
-                      <option value="aditya">Aditya - Professional</option>
-                      <option value="ashutosh">Ashutosh - Senior Advisory</option>
-                      <option value="rohan">Rohan - Conversational</option>
-                    </optgroup>
-                  </select>
-                </Field>
-              </div>
-            )}
-            {formData.tts_provider === 'edge' && (
-              <div className="col-md-6">
-                <Field label="Microsoft India voice" htmlFor="edge-voice" hint="Hindi and Marathi automatically use their matching India-locale voice.">
-                  <select
-                    id="edge-voice"
-                    className="cc-select"
-                    value={EDGE_MALE_VOICES.has(String(formData.voice).toLowerCase()) || String(formData.voice).toLowerCase().includes('prabhat') ? 'en-IN-PrabhatNeural' : 'en-IN-NeerjaExpressiveNeural'}
-                    onChange={e => setFormData({ ...formData, voice: e.target.value })}
-                  >
-                    <option value="en-IN-NeerjaExpressiveNeural">Neerja - Native Indian Female</option>
-                    <option value="en-IN-PrabhatNeural">Prabhat - Native Indian Male</option>
-                  </select>
-                </Field>
-              </div>
-            )}
-            {formData.tts_provider === 'cartesia' && (
-              <div className="col-md-6">
-                <Field label="Cartesia India-locale voice" htmlFor="cartesia-voice" hint="Only current Indian English, Hinglish, and Marathi voices are offered.">
-                  <select
-                    id="cartesia-voice"
-                    className="cc-select"
-                    value={formData.cartesia_voice_id}
-                    onChange={e => {
-                      const selected = CARTESIA_INDIAN_VOICES.find(voice => voice.value === e.target.value);
-                      setFormData({...formData, cartesia_voice_id: e.target.value, voice: selected?.gender || 'female'});
-                    }}
-                  >
-                    {CARTESIA_INDIAN_VOICES.map((voice) => (
-                      <option key={voice.value} value={voice.value}>{voice.label}</option>
-                    ))}
-                  </select>
-                </Field>
-              </div>
-            )}
-            <div className={['sarvam', 'edge', 'cartesia'].includes(formData.tts_provider) ? 'col-md-6' : 'col-12'}>
-              <Field label="Language" htmlFor="agent-language">
-                <input
-                  id="agent-language"
-                  type="text"
-                  className="cc-input"
-                  value={formData.language}
-                  onChange={e => setFormData({...formData, language: e.target.value})}
-                  placeholder="e.g. English, Hindi"
-                />
-                <ChoiceChips
-                  className="mt-1"
-                  ariaLabel="Language presets"
-                  options={LANGUAGE_PRESETS}
-                  value={LANGUAGE_PRESETS.find((preset) => preset.toLowerCase() === String(formData.language).trim().toLowerCase()) || ''}
-                  onChange={(language) => setFormData({ ...formData, language })}
-                />
-              </Field>
-            </div>
-          </div>
-
-          {formData.tts_provider === 'smallest' && (
-            <div className="cc-tile mt-3" style={{ background: 'var(--paper-100)' }}>
-              <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
-                <div className="d-flex align-items-center gap-2">
-                  <span className="cc-strong" style={{ fontSize: 14 }}>Smallest AI — select voice</span>
-                  <Badge tone="ink"><Zap size={11} /> ~100ms latency</Badge>
-                </div>
-                <SegmentedControl
-                  size="sm"
-                  ariaLabel="Filter voices by gender"
-                  value={smallestGenderFilter}
-                  onChange={setSmallestGenderFilter}
-                  options={[
-                    { value: 'all', label: 'All voices' },
-                    { value: 'female', label: 'Female' },
-                    { value: 'male', label: 'Male' },
-                  ]}
-                />
-              </div>
-              <Field label="Voice persona" htmlFor="smallest-voice">
-                <select
-                  id="smallest-voice"
-                  className="cc-select"
-                  value={selectedSmallestVoice}
-                  onChange={e => e.target.value && setFormData({...formData, smallest_voice: e.target.value, voice: e.target.value})}
-                >
-                  {(smallestGenderFilter === 'all' || smallestGenderFilter === 'female') && (
-                    <optgroup label="Female voices">
-                      {SMALLEST_FEMALE_VOICES.map(v => (
-                        <option key={v.value} value={v.value}>{v.label}</option>
-                      ))}
-                    </optgroup>
-                  )}
-                  {(smallestGenderFilter === 'all' || smallestGenderFilter === 'male') && (
-                    <optgroup label="Male voices">
-                      {SMALLEST_MALE_VOICES.map(v => (
-                        <option key={v.value} value={v.value}>{v.label}</option>
-                      ))}
-                    </optgroup>
-                  )}
-                </select>
-              </Field>
-              <div className="d-flex flex-wrap align-items-center gap-2 mt-2 cc-muted" style={{ fontSize: 12.5 }}>
-                Selected voice: <strong className="cc-strong text-capitalize">{selectedSmallestVoice}</strong>
-                <Badge tone="paper">{smallestIsFemale ? 'Female' : 'Male'}</Badge>
-                · Supports English, Hindi, Hinglish + 30 Indian languages
-              </div>
-            </div>
-          )}
-
-          <div className="row g-3 mt-1 mb-4">
-            <div className="col-md-4">
-              <Field label="Max duration (sec)" htmlFor="agent-duration">
-                <input
-                  id="agent-duration"
-                  type="number"
-                  className="cc-input"
-                  value={formData.max_duration}
-                  onChange={e => setFormData({...formData, max_duration: parseInt(e.target.value) || 300})}
-                />
-              </Field>
-            </div>
-            <div className="col-md-4">
-              <Field label="Telephony provider" htmlFor="agent-telephony">
-                <select id="agent-telephony" className="cc-select" value={formData.provider} onChange={e => setFormData({...formData, provider: e.target.value})}>
-                  <option value="twilio">{getProviderLabel('telephony', 'twilio')}</option>
-                  <option value="demo">{getProviderLabel('telephony', 'demo')}</option>
-                </select>
-              </Field>
-            </div>
-            <div className="col-md-4">
-              <Field label="Speech recognition" htmlFor="agent-stt">
-                <select id="agent-stt" className="cc-select" value={formData.stt_provider} onChange={e => setFormData({...formData, stt_provider: e.target.value})}>
-                  <option value="sarvam">{getProviderLabel('stt', 'sarvam')}</option>
-                  <option value="groq">{getProviderLabel('stt', 'groq')}</option>
-                  <option value="deepgram">{getProviderLabel('stt', 'deepgram')}</option>
-                  <option value="smallest">{getProviderLabel('stt', 'smallest')}</option>
-                </select>
-              </Field>
-            </div>
-          </div>
-
-          {/* 3 — Behaviour */}
-          <FormSection num="3" title="Behaviour & integration" description="What the agent extracts during the call and how it talks." />
-          <div className="d-flex flex-column gap-3">
-            <Field label="Data extraction fields" htmlFor="agent-fields" hint="Comma separated list of variables to extract during the call.">
-              <input
-                id="agent-fields"
-                type="text"
-                className="cc-input"
-                value={formData.data_fields}
-                onChange={e => setFormData({...formData, data_fields: e.target.value})}
-                placeholder="interested, budget, location"
-              />
-              {parsedDataFields.length > 0 && (
-                <div className="d-flex flex-wrap gap-1 mt-1">
-                  {parsedDataFields.map((field, i) => <span key={`${field}-${i}`} className="cc-chip"><span>{field}</span></span>)}
-                </div>
-              )}
-            </Field>
-
-            <Field
-              label="Agent prompt / script (editable)"
-              htmlFor="agent-script"
-              aside={<span className="cc-faint" style={{ letterSpacing: 0, textTransform: 'none' }}>{formData.script.length.toLocaleString()} chars</span>}
-            >
-              <textarea
-                id="agent-script"
-                className="cc-textarea cc-textarea--mono"
-                rows="10"
-                required
-                value={formData.script}
-                onChange={e => setFormData({...formData, script: e.target.value})}
-                placeholder="You are an AI assistant..."
-              />
-            </Field>
-
-            <Field label="Import custom JSON schema (optional)" hint="Upload a JSON file to override the default flow structure.">
-              <label className="cc-dropzone">
-                <input type="file" accept=".json" onChange={handleFileUpload} className="visually-hidden" />
-                <span className="cc-dropzone__icon"><FileJson size={18} /></span>
-                <span style={{ minWidth: 0 }}>
-                  <span className="d-block fw-semibold" style={{ fontSize: 14 }}>
-                    {formData.custom_json ? 'Custom JSON loaded and ready to save' : 'Choose a .json file'}
-                  </span>
-                  <span className="cc-muted" style={{ fontSize: 12.5 }}>
-                    {formData.custom_json ? 'It will be stored with this agent when you save.' : 'Click to browse — the file is validated locally first.'}
-                  </span>
-                </span>
-                {formData.custom_json && (
-                  <button
-                    type="button"
-                    className="cc-btn cc-btn--ghost cc-btn--sm ms-auto"
-                    onClick={(event) => {
-                      event.preventDefault();
-                      setFormData({ ...formData, custom_json: null });
-                    }}
-                  >
-                    Remove
-                  </button>
-                )}
-              </label>
-            </Field>
-          </div>
-        </form>
-      </Modal>
+        onSaved={fetchAgents}
+        lockedEmail={isAdmin ? '' : (user?.email || '')}
+        headers={buildTenantHeaders()}
+      />
     </DashboardLayout>
   );
 }

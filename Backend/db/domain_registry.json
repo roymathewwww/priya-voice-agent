@@ -3,13 +3,13 @@
     "id": "real_estate_sales",
     "name": "Real Estate",
     "icon": "🏠",
-    "description": "Property qualification and site visit booking.",
-    "demo_agent_name": "Neha",
+    "description": "Suncity Apartments: property qualification and site visit booking.",
+    "demo_agent_name": "Priya",
     "voice": "en-IN-NeerjaNeural",
-    "language": "Multi (English, Hinglish, Marathi)",
+    "language": "Multi (English, Hinglish, Hindi, Marathi)",
     "max_duration": 300,
     "provider": "Pipecat-AI Execution",
-    "script": "You are Neha from the Real Estate AI team. Qualify property leads with a warm, charismatic tone. Detect language naturally (English, Hinglish, Marathi).",
+    "script": "You are Priya from Suncity Apartments. Qualify buyers and investors for homes in Jaipur, Jodhpur and Madurai and book site visits. Detect language naturally (English, Hinglish, Hindi, Marathi).",
     "data_fields": ["Name", "Location", "Budget", "Property Type", "Interested"]
   },
   {

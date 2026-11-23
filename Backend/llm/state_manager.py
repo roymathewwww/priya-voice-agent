@@ -9,6 +9,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 
 from intelligence.pipeline import ConversationState
 from llm.llm import analyze_user_intent, generate_voice_response
+from llm.agent_templates import AGENT_TYPE_FLOW_TEXT, greeting_instruction, greeting_line
 
 logger = logging.getLogger("llm.state_manager")
 
@@ -2223,16 +2224,14 @@ class StateManager:
         data_fields: list[str],
         agent_type: str = "real_estate_sales",
     ) -> dict[str, Any]:
-        """Creates a new agent JSON schema based on a generic template and admin inputs."""
-        agent_name = (name or "Real Estate Specialist").strip()
-        type_label = {
-            "real_estate_sales": "Real Estate team",
-            "finance": "Finance advisory team",
-            "insurance": "Insurance advisory team",
-            "education": "Education counselling team",
-        }.get(agent_type, "Customer advisory team")
-        # Use a simplified version of the standard flow with Neha as default persona if name is matching
-        template = {
+        """Creates a new agent JSON schema: a short flow that fits the agent's industry.
+
+        Greeting -> Discovery (collects the agent's data fields) -> Next step -> End. Every line
+        is editable in the flow editor; the agent's script supplies the specifics.
+        """
+        agent_name = (name or "Voice Agent").strip()
+        text = AGENT_TYPE_FLOW_TEXT.get(agent_type) or AGENT_TYPE_FLOW_TEXT["custom"]
+        return {
             "agent_name": agent_name,
             "voice_id": voice_id or "en-IN-NeerjaNeural",
             "conversation_flow_id": f"flow_{uuid.uuid4().hex[:8]}",
@@ -2243,37 +2242,48 @@ class StateManager:
                 "nodes": [
                     {
                         "id": "root_greeting",
-                        "name": "Initial Greeting",
+                        "name": "Greeting",
                         "type": "conversation",
-                        "instruction": {"type": "prompt", "text": f"Greet the user warmly as {agent_name} and confirm identity using the lead name."},
-                        "response": f"Hello, this is {agent_name} from the {type_label}. Am I speaking with {{{{name}}}}?",
+                        "instruction": {"type": "prompt", "text": greeting_instruction(agent_name)},
+                        "response": greeting_line(agent_name, agent_type),
                         "intent_triggers": ["call_connected"],
                         "edges": [
-                            {"id": "to_discovery", "condition": "user responds", "destination_node_id": "discovery"}
-                        ]
+                            {"id": "to_discovery", "condition": "confirms or replies", "destination_node_id": "discovery"},
+                            {"id": "to_end_wrong_person", "condition": "is the wrong person or can't talk now", "destination_node_id": "end_node"},
+                        ],
                     },
                     {
                         "id": "discovery",
-                        "name": "Information Discovery",
+                        "name": "Discovery",
                         "type": "conversation",
-                        "instruction": {"type": "prompt", "text": "Qualify lead interest and collect data fields."},
-                        "response": "I'm calling about some premium property options. Would you have a moment?",
-                        "collects": data_fields,
+                        "instruction": {"type": "prompt", "text": text["discovery_goal"]},
+                        "response": text["discovery_say"],
+                        "collects": list(data_fields or []),
                         "edges": [
-                            {"id": "to_end", "condition": "conversation finished", "destination_node_id": "end_node"}
-                        ]
+                            {"id": "to_next_step", "condition": "has given the details, or is ready for a next step", "destination_node_id": "next_step"},
+                            {"id": "to_end_not_interested", "condition": "is not interested", "destination_node_id": "end_node"},
+                        ],
+                    },
+                    {
+                        "id": "next_step",
+                        "name": "Next Step",
+                        "type": "conversation",
+                        "instruction": {"type": "prompt", "text": text["next_goal"]},
+                        "response": text["next_say"],
+                        "edges": [
+                            {"id": "to_end", "condition": "agrees or declines the next step", "destination_node_id": "end_node"},
+                        ],
                     },
                     {
                         "id": "end_node",
-                        "name": "Conclusion",
+                        "name": "Goodbye",
                         "type": "end",
-                        "instruction": {"type": "prompt", "text": "End the call politely."},
-                        "response": "Thank you for your time. Have a great day!"
-                    }
-                ]
-            }
+                        "instruction": {"type": "prompt", "text": "Thank them, confirm what happens next, and say goodbye."},
+                        "response": "Thank you so much for your time. Have a lovely day!",
+                    },
+                ],
+            },
         }
-        return template
 
     def reset_state(self) -> None:
         self.current_node_id = self.start_node_id

@@ -50,7 +50,9 @@ import os
 
 os.environ.setdefault("PLATFORM_FEATURE_PROFILE", "live")
 
+import re
 import secrets
+import shutil
 import tempfile
 import uuid
 import wave
@@ -80,6 +82,7 @@ from telephony.phone_utils import default_country, mask_phone, normalize_e164
 from telephony.provider_registry import get_provider, list_providers
 from metrics.provider_metrics import snapshot_provider_metrics
 from call_recording import SessionRecorder as TimelineSessionRecorder
+from call_results import build_call_result as _call_result_from_state
 from campaigns.worker_v2 import CampaignWorkerV2Config, CampaignWorkerV2ControlPlane
 from crm import CRMIntegrationService
 from flows.v2 import FlowSpecValidationError, build_flow_preview, build_flow_spec_from_agent, validate_flow_spec
@@ -164,16 +167,14 @@ os.makedirs(DB_DIR, exist_ok=True)
 os.makedirs(AGENTS_DIR, exist_ok=True)
 WEBHOOK_BASE_URL = os.getenv("WEBHOOK_BASE_URL", "http://localhost:3000")
 DEFAULT_CARTESIA_VOICE_ID = "95d51f79-c397-46f9-b49a-23763d3eaa2d"
-VALID_STT_PROVIDERS = {"groq", "deepgram", "indic_seamless", "smallest"}
+# "sarvam" is the form's default speech recognition; it was missing here, so every saved agent
+# was silently switched to Groq.
+VALID_STT_PROVIDERS = {"sarvam", "groq", "deepgram", "indic_seamless", "smallest"}
 VALID_TTS_PROVIDERS = {"edge", "cartesia", "parler", "indic_parler", "sarvam", "smallest", "gemini", "ultravox", "local_pytorch"}
 VALID_S2S_PROVIDERS = {"gemini", "ultravox", "local_pytorch"}
-VALID_AGENT_TYPES = {"real_estate_sales", "finance", "insurance", "education"}
-AGENT_TYPE_LABELS = {
-    "real_estate_sales": "Real Estate team",
-    "finance": "Finance advisory team",
-    "insurance": "Insurance advisory team",
-    "education": "Education counselling team",
-}
+# Healthcare, recruitment and custom agents used to be stored as real estate.
+from llm.agent_templates import AGENT_TYPE_TEAMS as AGENT_TYPE_LABELS, VALID_AGENT_TYPES  # noqa: E402
+from llm.agent_templates import legacy_greeting_instructions, legacy_greeting_lines, greeting_instruction, greeting_line  # noqa: E402
 VOICE_MAP = {"ElevenLabs - Priya (Female)": "11labs-06nek6zjTCD1vCbtc8bc"}
 
 # API Key Auth — set PLATFORM_API_KEY in .env; if empty, auth is DISABLED (dev mode)
@@ -729,14 +730,27 @@ def _write_agent_runtime_schema(
     agent_data: dict,
     voice_id: str,
     assigned_client: Optional[dict],
+    previous: Optional[dict] = None,
 ) -> None:
-    try:
-        if agent_data.get("custom_json") and isinstance(agent_data["custom_json"], dict):
-            schema = agent_data["custom_json"]
-        else:
+    """Write the schema calls run from (db/agents/<id>.json).
+
+    New agents get a starter flow for their industry. Saving an existing agent updates its
+    settings but keeps its flow: earlier versions re-inserted a greeting node, rewrote the
+    greeting and the discovery fields, and replaced agent_metadata, so every settings save
+    undid flow edits and dropped the "published" marker. Lines the user wrote themselves are
+    left alone; only text this code wrote automatically follows a rename or a type change.
+    """
+    custom_json = agent_data.get("custom_json") if isinstance(agent_data.get("custom_json"), dict) else None
+    schema: Optional[dict] = None
+    if custom_json:
+        schema = json.loads(json.dumps(custom_json))
+    elif previous is not None:
+        try:
             with open(schema_path, "r", encoding="utf-8") as existing_file:
                 schema = json.load(existing_file)
-    except (OSError, json.JSONDecodeError):
+        except (OSError, json.JSONDecodeError):
+            schema = None
+    if not isinstance(schema, dict):
         schema = StateManager.template_new_agent(
             name=agent_data["name"],
             script=agent_data["script"],
@@ -745,16 +759,14 @@ def _write_agent_runtime_schema(
             agent_type=agent_data["agent_type"],
         )
 
-    if not isinstance(schema, dict):
-        schema = {}
-
-    type_label = AGENT_TYPE_LABELS.get(agent_data["agent_type"], "Customer advisory team")
     schema["agent_name"] = agent_data["name"]
     schema["voice"] = agent_data["voice"]
     schema["voice_id"] = voice_id
     schema["global_prompt"] = agent_data["script"]
     schema["tts_provider"] = agent_data["tts_provider"]
     schema["stt_provider"] = agent_data["stt_provider"]
+    schema["language"] = agent_data["language"]
+    schema["data_fields"] = list(agent_data["data_fields"])
     schema["provider_config"] = {
         "voice": agent_data["voice"],
         "stt_provider": agent_data["stt_provider"],
@@ -762,47 +774,55 @@ def _write_agent_runtime_schema(
         "cartesia_voice_id": agent_data["cartesia_voice_id"],
         "parler_description": agent_data.get("parler_description"),
     }
-    schema["agent_metadata"] = {
+    metadata = schema.get("agent_metadata") if isinstance(schema.get("agent_metadata"), dict) else {}
+    metadata.update({
         "agent_type": agent_data["agent_type"],
         "assigned_email": agent_data["assigned_email"],
         "client_id": assigned_client.get("id") if assigned_client else None,
-    }
+    })
+    behaviour_changed = bool(custom_json) or previous is None or any(
+        str(previous.get(key) or "") != str(agent_data.get(key) or "")
+        for key in ("script", "agent_type")
+    ) or list(previous.get("data_fields") or []) != list(agent_data.get("data_fields") or [])
+    if behaviour_changed:
+        # The agent now has its own script/flow, so it follows them (llm/flow_engine.py) rather
+        # than the built-in Suncity demo engine.
+        metadata["engine"] = "flow"
+    else:
+        metadata.setdefault("engine", "flow")
+    schema["agent_metadata"] = metadata
 
     flow = schema.get("conversationFlow")
     if not isinstance(flow, dict):
         flow = {"start_node_id": "root_greeting", "nodes": []}
         schema["conversationFlow"] = flow
     flow["global_prompt"] = agent_data["script"]
-    flow.setdefault("start_node_id", "root_greeting")
+    nodes = flow.get("nodes") if isinstance(flow.get("nodes"), list) else []
+    flow["nodes"] = nodes
 
-    nodes = flow.get("nodes")
-    if not isinstance(nodes, list):
-        nodes = []
-        flow["nodes"] = nodes
-
-    root = next((node for node in nodes if node.get("id") == "root_greeting"), None)
-    if not root:
-        root = {
-            "id": "root_greeting",
-            "name": "Initial Greeting",
-            "type": "conversation",
-            "intent_triggers": ["call_connected"],
-            "edges": [{"id": "to_discovery", "condition": "user responds", "destination_node_id": "discovery"}],
-        }
-        nodes.insert(0, root)
-    root["instruction"] = {
-        "type": "prompt",
-        "text": f"Greet the user warmly as {agent_data['name']} and confirm identity using the lead name.",
-    }
-    root["response"] = f"Hello, this is {agent_data['name']} from the {type_label}. Am I speaking with {{{{name}}}}?"
-
-    for node in nodes:
-        if node.get("id") == "discovery":
-            node["collects"] = agent_data["data_fields"]
+    if previous is not None and not custom_json:
+        start = next((n for n in nodes if n.get("id") == flow.get("start_node_id")), None)
+        if start is not None:
+            old_name, old_type = previous.get("name") or "", previous.get("agent_type") or ""
+            if _text_value(start.get("response")) in legacy_greeting_lines(old_name, old_type):
+                start["response"] = greeting_line(agent_data["name"], agent_data["agent_type"])
+            instruction = start.get("instruction") if isinstance(start.get("instruction"), dict) else None
+            if instruction and instruction.get("text") in legacy_greeting_instructions(old_name):
+                instruction["text"] = greeting_instruction(agent_data["name"])
+        old_fields = list(previous.get("data_fields") or [])
+        for node in nodes:
+            if node.get("id") == "discovery" and list(node.get("collects") or []) == old_fields:
+                node["collects"] = list(agent_data["data_fields"])
 
     os.makedirs(os.path.dirname(schema_path), exist_ok=True)
     with open(schema_path, "w", encoding="utf-8") as schema_file:
         json.dump(schema, schema_file, indent=4)
+
+
+def _text_value(value: Any) -> str:
+    if isinstance(value, dict):
+        value = value.get("en") or next((v for v in value.values() if str(v).strip()), "")
+    return str(value or "").strip()
 
 
 def _write_agent_flow_v2_shadow(
@@ -857,28 +877,121 @@ def _read_agent_flow_v2_artifact(agent_id: str, artifact_path: Optional[str]) ->
     return data
 
 
+def _read_runtime_schema(agent: dict) -> dict:
+    try:
+        with open(_resolve_schema(agent["id"]), "r", encoding="utf-8") as schema_file:
+            schema = json.load(schema_file)
+        return schema if isinstance(schema, dict) else {}
+    except (OSError, json.JSONDecodeError, IsADirectoryError, PermissionError):
+        return {}
+
+
+def _intent_slug(condition: str, used: set[str]) -> str:
+    base = re.sub(r"[^a-z0-9]+", "_", str(condition or "").lower()).strip("_") or "next"
+    slug, n = base[:48], 2
+    while slug in used:
+        slug, n = f"{base[:44]}_{n}", n + 1
+    used.add(slug)
+    return slug
+
+
+def _runtime_flow_as_v2(agent: dict, schema: dict) -> Optional[dict]:
+    """The flow a call actually follows (the runtime schema), in the editor's Flow V2 format."""
+    runtime = schema.get("conversationFlow") if isinstance(schema.get("conversationFlow"), dict) else {}
+    nodes = [n for n in runtime.get("nodes") or [] if isinstance(n, dict) and n.get("id")]
+    if not nodes:
+        return None
+    v2_nodes, slots = [], []
+    for node in nodes:
+        node_type = str(node.get("type") or "").lower()
+        collects = [str(c) for c in (node.get("collects") or []) if str(c).strip()]
+        if node_type == "end":
+            v2_type = "end"
+        elif node_type.startswith("fallback"):
+            v2_type = "fallback"
+        else:
+            v2_type = "slot_collection" if collects else "message"
+        instruction = node.get("instruction")
+        instruction_text = _text_value(instruction.get("text") if isinstance(instruction, dict) else instruction)
+        if instruction_text.startswith("Follow the published Flow V2 node"):
+            instruction_text = ""
+        says = _text_value(node.get("response")) or instruction_text or "Continue."
+        used: set[str] = set()
+        transitions = []
+        for edge in node.get("edges") or []:
+            target = edge.get("destination_node_id")
+            if not target:
+                continue
+            condition = str(edge.get("condition") or (edge.get("transition_condition") or {}).get("prompt") or "next")
+            transitions.append({"intent": _intent_slug(condition, used), "label": condition.replace("_", " "), "target": target})
+        v2_node = {
+            "id": node["id"],
+            "type": v2_type,
+            "label": node.get("name") or node["id"],
+            "response": {"en": says},
+            "transitions": [] if v2_type == "end" else transitions,
+        }
+        if collects:
+            v2_node["collects"] = collects
+            slots.extend(c for c in collects if c not in slots)
+        v2_nodes.append(v2_node)
+    metadata = schema.get("agent_metadata") if isinstance(schema.get("agent_metadata"), dict) else {}
+    flow = {
+        "schema_version": "2.0",
+        "id": schema.get("conversation_flow_id") or f"flowv2_{agent['id'][:12]}",
+        "agent_id": agent["id"],
+        "agent_name": agent.get("name") or schema.get("agent_name") or "Voice Agent",
+        "agent_type": agent.get("agent_type") or metadata.get("agent_type"),
+        "status": "published",
+        "runtime_mode": "live",
+        "default_locale": "en",
+        "supported_locales": ["en", "hi", "mr"],
+        "start_node_id": runtime.get("start_node_id") or v2_nodes[0]["id"],
+        "global_prompt": runtime.get("global_prompt") or schema.get("global_prompt") or agent.get("script") or "",
+        "slots": [{"id": slot, "required": True, "source": "conversation"} for slot in slots],
+        "nodes": v2_nodes,
+        "metadata": {"source": "runtime_schema", "live_runtime_unchanged": False},
+    }
+    try:
+        return validate_flow_spec(flow)
+    except FlowSpecValidationError as exc:
+        logger.info("Runtime flow for agent=%s can't be shown in the editor (%s)", agent["id"], exc)
+        return None
+
+
 async def _load_agent_flow_v2_spec(agent: dict) -> tuple[dict, dict]:
-    source = {"type": "generated_from_agent"}
-    flow = None
-    for version in await db.list_agent_flow_versions(agent["id"]):
+    """The flow the editor shows.
+
+    With live publishing on (flow.v2_live), saves go straight to calls, so the editor shows
+    exactly what calls follow: the runtime schema's flow. It used to show the newest saved
+    version, and every settings save wrote a freshly generated default as the newest version,
+    so the editor lost custom nodes and showed a flow the calls never used.
+    """
+    versions = await db.list_agent_flow_versions(agent["id"])
+    if feature_flags.is_enabled("flow.v2_live"):
+        # The runtime schema is what calls run (a settings save can update its greeting after a
+        # flow was published), so the editor reads it rather than the last saved flow file.
+        runtime_flow = _runtime_flow_as_v2(agent, _read_runtime_schema(agent))
+        if runtime_flow:
+            return runtime_flow, {"type": "runtime_schema", "live": True}
+
+    for version in versions:
         flow = _read_agent_flow_v2_artifact(agent["id"], version.get("artifact_path"))
         if flow:
-            source = {
+            return flow, {
                 "type": "flow_v2_artifact",
                 "version_id": version.get("id"),
                 "artifact_path": version.get("artifact_path"),
             }
-            break
-    if not flow:
-        flow = build_flow_spec_from_agent(
-            agent_id=agent["id"],
-            agent_name=agent.get("name") or "Voice Agent",
-            agent_type=agent.get("agent_type") or "real_estate_sales",
-            script=agent.get("script") or "",
-            data_fields=agent.get("data_fields") or [],
-            language=agent.get("language") or "English",
-        )
-    return flow, source
+    flow = build_flow_spec_from_agent(
+        agent_id=agent["id"],
+        agent_name=agent.get("name") or "Voice Agent",
+        agent_type=agent.get("agent_type") or "real_estate_sales",
+        script=agent.get("script") or "",
+        data_fields=agent.get("data_fields") or [],
+        language=agent.get("language") or "English",
+    )
+    return flow, {"type": "generated_from_agent"}
 
 
 def _build_editable_flow_payload(flow: dict) -> dict:
@@ -925,6 +1038,7 @@ async def _load_agent_flow_preview(agent: dict) -> dict:
         "client_id": agent.get("client_id"),
     }
     preview["source"] = source
+    preview["agent"]["engine"] = _agent_engine(agent["id"])
     preview["editable_flow"] = _build_editable_flow_payload(flow)
     return preview
 
@@ -1074,6 +1188,8 @@ def _publish_flow_v2_to_runtime(agent: dict, flow: dict, *, actor: Optional[str]
         "flow_v2_published_at": datetime.now().isoformat(),
         "flow_v2_published_by": actor,
         "flow_v2_runtime_backup_path": backup_path or None,
+        # Calls now follow this flow (llm/flow_engine.py), even for a former Suncity demo agent.
+        "engine": "flow",
     })
     schema["agent_metadata"] = metadata
 
@@ -4833,21 +4949,59 @@ async def get_tenant_controlled_handoff_readiness(
     )
 
 
+def _agent_engine(agent_id: str) -> str:
+    """Which engine runs this agent's calls: "flow" (its own script and flow) or "suncity"."""
+    from llm.flow_engine import engine_for_schema
+
+    path = _resolve_schema(agent_id)
+    schema: Any = {}
+    if not os.path.isdir(path):
+        try:
+            with open(path, "r", encoding="utf-8") as schema_file:
+                schema = json.load(schema_file)
+        except (OSError, json.JSONDecodeError):
+            schema = {}
+    return engine_for_schema(schema if isinstance(schema, dict) else {}, path)
+
+
+def _with_engine(agent: dict) -> dict:
+    if agent and agent.get("id"):
+        agent["engine"] = _agent_engine(agent["id"])
+    return agent
+
+
+async def _ensure_agent_schema(agent_id: str) -> None:
+    """Recreate a missing db/agents/<id>.json for an agent in the database.
+
+    Without it the call fell back to the built-in Suncity real-estate schema, whatever the
+    agent was."""
+    if not agent_id or os.path.exists(os.path.join(AGENTS_DIR, f"{agent_id}.json")):
+        return
+    agent = await db.get_agent(agent_id)
+    if not agent:
+        return
+    data = _normalize_agent_record(agent)
+    client = await db.get_client_by_email(data["assigned_email"]) if data["assigned_email"] else None
+    schema_path = os.path.join(AGENTS_DIR, f"{agent_id}.json")
+    _write_agent_runtime_schema(agent_id, schema_path, data, _voice_id_for_agent(data["voice"]), client)
+    logger.info("Recreated missing schema for agent %s (%s)", agent_id, data["name"])
+
+
 @app.get("/api/agents")
 async def list_agents(client_id: Optional[str] = None, user_email: Optional[str] = None):
     if user_email:
         client = await db.get_client_by_email(user_email)
         if not client:
             return []
-        return await db.list_agents(client["id"])
-    return await db.list_agents(client_id)
+        return [_with_engine(a) for a in await db.list_agents(client["id"])]
+    return [_with_engine(a) for a in await db.list_agents(client_id)]
 
 @app.get("/api/agents/{agent_id}")
 async def get_agent(agent_id: str):
     agent = await db.get_agent(agent_id)
     if not agent:
         raise HTTPException(status_code=404, detail="Agent not found")
-    return agent
+    return _with_engine(agent)
 
 @app.get("/api/clients/resolve")
 async def resolve_client_by_email(email: str):
@@ -4855,7 +5009,7 @@ async def resolve_client_by_email(email: str):
     if not client:
         return {"client": None, "assignment": None, "agents": []}
 
-    agents = await db.list_agents(client["id"])
+    agents = [_with_engine(a) for a in await db.list_agents(client["id"])]
     assigned_agent_id = await db.get_assignment(client["id"])
     assigned_agent = next((agent for agent in agents if agent.get("id") == assigned_agent_id), None)
     return {
@@ -4941,17 +5095,20 @@ async def create_agent(agent: AgentCreate):
             validation=flow_v2_shadow["validation"],
         )
     if assigned_client:
+        # The newest agent becomes the client's default (Talk Live, campaign launches).
         await db.set_assignment(assigned_client["id"], agent_id)
     return created
 
 
 @app.put("/api/agents/{agent_id}", dependencies=[Depends(require_auth)])
-async def update_agent(agent_id: str, agent: AgentUpdate):
+async def update_agent(agent_id: str, agent: AgentUpdate, request: Request):
     existing = await db.get_agent(agent_id)
     if not existing:
         raise HTTPException(status_code=404, detail="Agent not found")
+    _assert_intelligence_scope(request, existing.get("client_id"), "Agent")
 
     patch = agent.dict(exclude_unset=True)
+    previous = _normalize_agent_record(existing)
     merged = _normalize_agent_record({**existing, **patch})
     voice_id = _voice_id_for_agent(merged["voice"])
     previous_client_id = existing.get("client_id")
@@ -4961,34 +5118,54 @@ async def update_agent(agent_id: str, agent: AgentUpdate):
         assigned_client = await db.ensure_client_for_email(merged["assigned_email"])
 
     schema_path = _agent_schema_path(agent_id, existing.get("schema_path"))
-    _write_agent_runtime_schema(agent_id, schema_path, merged, voice_id, assigned_client)
-    flow_v2_shadow = _write_agent_flow_v2_shadow(agent_id, schema_path, merged, assigned_client)
+    _write_agent_runtime_schema(agent_id, schema_path, merged, voice_id, assigned_client, previous=previous)
+    # The flow itself is edited in the flow editor; a settings save no longer regenerates it.
     merged.update({
         "client_id": assigned_client.get("id") if assigned_client else None,
         "schema_path": schema_path,
     })
+    behaviour_changed = bool(patch.get("custom_json")) or any(
+        str(previous.get(key) or "") != str(merged.get(key) or "") for key in ("script", "agent_type", "language")
+    ) or list(previous.get("data_fields") or []) != list(merged.get("data_fields") or [])
+    if behaviour_changed and merged.get("certification_status") in ("Certified", "Tested"):
+        # Its QA results were for the old behaviour.
+        merged["certification_status"] = "Draft"
 
     updated = await db.update_agent(agent_id, merged)
     if not updated:
         raise HTTPException(status_code=404, detail="Agent not found")
-    if flow_v2_shadow:
-        await db.create_agent_flow_version(
-            agent_id,
-            client_id=flow_v2_shadow["client_id"],
-            schema_version="2.0",
-            status="draft",
-            runtime_mode="shadow",
-            artifact_path=flow_v2_shadow["artifact_path"],
-            validation=flow_v2_shadow["validation"],
-        )
 
     new_client_id = assigned_client.get("id") if assigned_client else None
     if previous_client_id and previous_client_id != new_client_id:
         await db.clear_assignment(previous_client_id, agent_id)
-    if new_client_id:
+    if new_client_id and not await db.get_assignment(new_client_id):
         await db.set_assignment(new_client_id, agent_id)
 
     return updated
+
+
+@app.delete("/api/agents/{agent_id}", dependencies=[Depends(require_auth)])
+async def delete_agent(agent_id: str, request: Request):
+    """Delete an agent. Campaigns it ran keep their results; its flow files are archived."""
+    agent = await db.get_agent(agent_id)
+    if not agent:
+        raise HTTPException(status_code=404, detail="Agent not found")
+    _assert_intelligence_scope(request, agent.get("client_id"), "Agent")
+    await db.delete_agent(agent_id)
+
+    archive_dir = os.path.join(AGENTS_DIR, "deleted")
+    os.makedirs(archive_dir, exist_ok=True)
+    moved = 0
+    for name in os.listdir(AGENTS_DIR):
+        if name.startswith(f"{agent_id}.") and name.endswith(".json"):
+            try:
+                shutil.move(os.path.join(AGENTS_DIR, name), os.path.join(archive_dir, name))
+                moved += 1
+            except OSError as exc:
+                logger.warning("Could not archive %s for deleted agent %s: %s", name, agent_id, exc)
+    logger.info("Agent deleted id=%s name=%s files_archived=%d", agent_id, agent.get("name"), moved)
+    return {"status": "deleted", "id": agent_id}
+
 
 @app.post("/api/agents/{agent_id}/qa-test", dependencies=[Depends(require_auth)])
 async def run_qa_test(agent_id: str):
@@ -4997,8 +5174,8 @@ async def run_qa_test(agent_id: str):
         raise HTTPException(status_code=404, detail="Agent not found")
         
     simulator = QASimulator(db)
-    schema_path = agent.get("schema_path") or os.path.join(AGENTS_DIR, f"{agent_id}.json")
-    report = await simulator.run_full_qa_suite(agent_id, schema_path)
+    await _ensure_agent_schema(agent_id)
+    report = await simulator.run_full_qa_suite(agent_id, _resolve_schema(agent_id))
     return report
 
 @app.post("/api/agents/{agent_id}/stress-test", dependencies=[Depends(require_auth)])
@@ -5008,9 +5185,8 @@ async def run_stress_test(agent_id: str, background_tasks: BackgroundTasks):
         raise HTTPException(status_code=404, detail="Agent not found")
         
     simulator = QASimulator(db)
-    schema_path = agent.get("schema_path") or os.path.join(AGENTS_DIR, f"{agent_id}.json")
-    
-    background_tasks.add_task(simulator.run_stress_test, agent_id, schema_path, 100)
+    await _ensure_agent_schema(agent_id)
+    background_tasks.add_task(simulator.run_stress_test, agent_id, _resolve_schema(agent_id), 100)
     return {"status": "accepted", "message": "Stress test queued for execution in background."}
 
 @app.put("/api/agents/{agent_id}/certify", dependencies=[Depends(require_auth)])
@@ -5076,6 +5252,10 @@ async def update_agent_flow_v2_draft(agent_id: str, data: FlowDraftUpdate, reque
         artifact_path=artifact_path,
         validation=draft.get("validation", {}),
     )
+    if runtime_live_changed and agent.get("certification_status") in ("Certified", "Tested"):
+        # QA results were for the old flow.
+        agent["certification_status"] = "Draft"
+        await db.update_agent(agent_id, agent)
     logger.info(
         "flow_v2_draft_updated agent=%s nodes=%d runtime_live_changed=%s",
         agent_id,
@@ -6653,6 +6833,7 @@ async def start_campaign(data: CampaignStart, background_tasks: BackgroundTasks,
             raise HTTPException(status_code=403, detail="Campaign is outside tenant scope")
     provider_slug     = (data.telephonyProvider or "demo").strip().lower()
     agent_id          = data.agentId or "default"
+    await _ensure_agent_schema(agent_id)
     dial_settings: DialSettings | None = None
     caller_number: dict | None = None
     if provider_slug == "twilio":
@@ -6927,6 +7108,7 @@ async def start_demo(data: DemoStart, background_tasks: BackgroundTasks):
     """
     campaign_id       = data.campaignId
     agent_id          = data.agentId or "default"
+    await _ensure_agent_schema(agent_id)
     agent_schema_path = _resolve_schema(agent_id)
     client_id         = data.clientId or "global"
 
@@ -7621,16 +7803,20 @@ def _ensure_frame_attrs(frame: Frame) -> None:
 class VoiceLiveSink(FrameProcessor):
     """Sends pipeline output back to the browser WebSocket."""
 
-    def __init__(self, websocket: WebSocket, on_transcript=None, recorder=None):
+    def __init__(self, websocket: WebSocket, on_transcript=None, recorder=None, on_end=None):
         super().__init__()
         self.ws = websocket
         self.on_transcript = on_transcript
         self.recorder = recorder
+        # Called instead of closing the socket when the agent ends the call, so the route can
+        # send the call summary first.
+        self.on_end = on_end
         # Track which gen_id we last signalled to the frontend so we can
         # send a gen_id header exactly once per new generation turn.
         self._last_signalled_gen_id = -1
         # Replies up to this gen_id were cut off by the caller talking over them.
         self._cut_off_gen_id = -1
+        self._last_node_id = None
 
     async def process_frame(self, frame, direction):
         frame_type = type(frame).__name__
@@ -7659,11 +7845,18 @@ class VoiceLiveSink(FrameProcessor):
         # ISSUE 1 & 2 FIX: Catch EndFrame pushed by LLM processor on terminal state
         # Forcefully close the WebSocket to completely shut down the session and ignore post-end transcripts.
         if isinstance(frame, EndFrame):
-            logger.info("[PIPELINE] SINK <- EndFrame. Closing WebSocket.")
-            try:
-                await self.ws.close(code=1000, reason="Conversation completed")
-            except Exception as exc:
-                logger.error("[PIPELINE] SINK -> Failed closing WebSocket on EndFrame: %s", exc)
+            if self.on_end:
+                logger.info("[PIPELINE] SINK <- EndFrame. Ending the call.")
+                try:
+                    await self.on_end()
+                except Exception as exc:
+                    logger.error("[PIPELINE] SINK -> on_end callback failed: %s", exc)
+            else:
+                logger.info("[PIPELINE] SINK <- EndFrame. Closing WebSocket.")
+                try:
+                    await self.ws.close(code=1000, reason="Conversation completed")
+                except Exception as exc:
+                    logger.error("[PIPELINE] SINK -> Failed closing WebSocket on EndFrame: %s", exc)
             await self.push_frame(frame, direction)
             return
 
@@ -7708,19 +7901,26 @@ class VoiceLiveSink(FrameProcessor):
         elif isinstance(frame, TextFrame):
             is_agent = isinstance(frame, AgentTextFrame)
             speaker  = "agent" if is_agent else "user"
+            # The flow node the agent is at with this reply (see llm/flow_engine.py).
+            node = getattr(frame, "node", None) if is_agent else None
             try:
                 payload = {
                     "type":    "transcript",
                     "speaker": speaker,
                     "text":    frame.text,
                 }
+                if node:
+                    payload["node"] = node
                 await self.ws.send_text(json.dumps(payload))
+                if node and node.get("id") != self._last_node_id:
+                    self._last_node_id = node.get("id")
+                    await self.ws.send_text(json.dumps({"type": "node", "node": node}))
             except Exception as exc:
                 logger.error("[PIPELINE] SINK -> Failed sending transcript payload: %s", exc)
-            
+
             if self.on_transcript:
                 try:
-                    await self.on_transcript(speaker, frame.text)
+                    await self.on_transcript(speaker, frame.text, node)
                 except Exception as exc:
                     logger.error("[PIPELINE] SINK -> on_transcript callback failed: %s", exc)
 
@@ -7743,6 +7943,7 @@ async def websocket_voice_live(websocket: WebSocket):
     stt_provider = websocket.query_params.get("sttProvider") or websocket.query_params.get("stt")
     tts_provider = websocket.query_params.get("ttsProvider") or websocket.query_params.get("tts")
     voice        = websocket.query_params.get("voice")
+    await _ensure_agent_schema(agent_id)
     schema_path  = _resolve_schema(agent_id)
     _audit_ws_connection(websocket, "/api/voice-live", client_id)
 
@@ -7835,26 +8036,33 @@ async def websocket_voice_demo(websocket: WebSocket):
     stt_provider = websocket.query_params.get("sttProvider") or websocket.query_params.get("stt")
     tts_provider = websocket.query_params.get("ttsProvider") or websocket.query_params.get("tts")
     voice        = websocket.query_params.get("voice")
+    await _ensure_agent_schema(agent_id)
     schema_path  = _resolve_schema(agent_id)
     _audit_ws_connection(websocket, "/api/voice-demo", client_id)
     campaign_id = f"demo_mic_{uuid.uuid4().hex[:8]}"
     lead_uid    = f"{campaign_id}_demo"
     transcripts: list[dict] = []
+    current_node: dict = {}
 
     logger.info(
         "Voice Demo: Connected — agent=%s client=%s campaign=%s stt=%s tts=%s voice=%s",
         agent_id, client_id, campaign_id, stt_provider, tts_provider, voice
     )
 
+    # Link the test call to the agent and client when they're real records, so it shows up in
+    # that client's activity and results. Built-in demo ids (e.g. "education") have no row, and
+    # client_id/agent_id are foreign keys, so those stay NULL.
+    agent_row = await db.get_agent(agent_id) if agent_id not in ("default", "") else None
+    client_row = None
+    if client_id and client_id != "global":
+        client_row = next((c for c in await db.list_clients() if c.get("id") == client_id), None)
+
     try:
-        # Create campaign record in DB
-        # Note: client_id and agent_id are FK columns — pass None (NULL) to avoid
-        # FK constraint errors for demo sessions which aren't tied to real DB rows.
         await db.upsert_campaign(campaign_id, {
-            "name":               f"Demo — {lead_name}",
+            "name":               f"Test call — {agent_row['name'] if agent_row else lead_name}",
             "status":             "Active",
-            "agent_id":           None,           # NULL is allowed in FK cols
-            "client_id":          None,           # NULL is allowed in FK cols
+            "agent_id":           agent_row["id"] if agent_row else None,
+            "client_id":          client_row["id"] if client_row else None,
             "telephony_provider": "demo_mic",
             "created_at":         datetime.now().isoformat(),
         })
@@ -7890,10 +8098,13 @@ async def websocket_voice_demo(websocket: WebSocket):
             pass
         return
 
-    async def on_transcript(speaker: str, text: str):
+    async def on_transcript(speaker: str, text: str, node: Optional[dict] = None):
         """Called by VoiceLiveSink on every transcript line — forwards to dashboard."""
         role = "assistant" if speaker == "agent" else "user"
         transcripts.append({"role": role, "content": text})
+        if node:
+            current_node.clear()
+            current_node.update(node)
 
         await ws_manager.send_call_event(
             "call_talking",
@@ -7905,6 +8116,8 @@ async def websocket_voice_demo(websocket: WebSocket):
             transcripts=list(transcripts),
             provider="demo_mic",
             client_id=client_id,
+            agent_id=agent_id,
+            node=current_node or None,
         )
         try:
             await websocket.send_text(json.dumps({
@@ -7912,7 +8125,8 @@ async def websocket_voice_demo(websocket: WebSocket):
                 "campaign_id": campaign_id,
                 "leadId": lead_uid,
                 "status": "Talking",
-                "snippet": text
+                "snippet": text,
+                "node": current_node or None,
             }))
         except Exception:
             pass
@@ -7925,6 +8139,11 @@ async def websocket_voice_demo(websocket: WebSocket):
     pipeline_ok = False
 
     recorder = SessionRecorder()
+    agent_ended = asyncio.Event()
+
+    async def on_agent_end():
+        agent_ended.set()
+
     if _PIPECAT_AVAILABLE:
         try:
             source = VoiceLiveSource(recorder=recorder)
@@ -7936,7 +8155,7 @@ async def websocket_voice_demo(websocket: WebSocket):
             llm.state_manager.conversation_data["lead_name"] = lead_name
             llm_ref = llm  # capture ref BEFORE runner_task starts
             tts    = RealEstateTTSProcessor(turn_state=turn_state, agent_id=agent_id, tts_provider=tts_provider, voice=voice)
-            sink   = VoiceLiveSink(websocket, on_transcript=on_transcript, recorder=recorder)
+            sink   = VoiceLiveSink(websocket, on_transcript=on_transcript, recorder=recorder, on_end=on_agent_end)
             logger.info("Voice Demo: Pipeline components created")
 
             pipeline    = Pipeline([source, stt, llm, tts, sink])
@@ -8015,6 +8234,11 @@ async def websocket_voice_demo(websocket: WebSocket):
                                     pass
                             elif message_type == "mic_ready" and source:
                                 source.set_sample_rate(payload.get("sampleRate", 16000))
+                            elif message_type == "end_call":
+                                # The caller hung up: wrap up while the socket is still open, so
+                                # the browser gets the call summary before it closes.
+                                logger.info("Voice Demo: caller ended the call campaign=%s", campaign_id)
+                                return
                         except Exception:
                             pass
                         continue
@@ -8038,7 +8262,14 @@ async def websocket_voice_demo(websocket: WebSocket):
             logger.error("Voice Demo Task Error: %s", e)
 
     try:
-        await reader()
+        # The call ends when the caller hangs up (reader returns) or the agent's flow ends it.
+        reader_task = asyncio.create_task(reader())
+        ended_task = asyncio.create_task(agent_ended.wait())
+        _, pending = await asyncio.wait({reader_task, ended_task}, return_when=asyncio.FIRST_COMPLETED)
+        for pending_task in pending:
+            pending_task.cancel()
+        if agent_ended.is_set():
+            logger.info("Voice Demo: agent ended the call campaign=%s", campaign_id)
     finally:
         _hb_stop.set()
         heartbeat_task.cancel()
@@ -8070,36 +8301,19 @@ async def websocket_voice_demo(websocket: WebSocket):
         except Exception as _rec_err:
             logger.warning("Voice Demo: Audio recording failed - %s", _rec_err)
 
-        conv_data: dict = {}
-        try:
-            if llm_ref and hasattr(llm_ref, "state_manager"):
-                conv_data = llm_ref.state_manager.conversation_data or {}
-        except Exception as _cd_err:
-            logger.warning("Voice Demo: Could not read conversation_data — %s", _cd_err)
-
-        interested = "Yes" if (conv_data.get("intent_value") or conv_data.get("location")) else "No"
-
-        callback_value = conv_data.get("timeline", "—")
-        result = {
-            "name":          lead_name,
-            "phone":         "browser-mic",
-            "calledAt":      datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "duration":      f"{len(transcripts) * 8}s (est.)",
-            "status":        "Connected",
-            "interested":    interested,
-            "budget":        conv_data.get("budget", "—"),
-            "location":      conv_data.get("location", "—"),
-            "timeline":      callback_value,
-            "callback":      callback_value,
-            "property_type": conv_data.get("property_type", "—"),
-            "transcription": transcripts,
-            "provider":      "demo_mic",
-            "processed":     True,
-            "lead_data":     conv_data,  # send raw extracted slots for frontend card
-            "recording_url": recording_url,
-            "duration":      int(duration_s) if duration_s else len(transcripts) * 8
-        }
-        logger.info("Voice Demo: Extracted lead data — %s", conv_data)
+        state_manager = getattr(llm_ref, "state_manager", None) if llm_ref else None
+        result = _call_result_from_state(
+            state_manager,
+            lead_name=lead_name,
+            phone="browser-mic",
+            transcripts=transcripts,
+            provider="demo_mic",
+            duration_s=duration_s,
+        )
+        result["recording_url"] = recording_url
+        if current_node:
+            result["last_node"] = dict(current_node)
+        logger.info("Voice Demo: Extracted lead data — %s", result.get("lead_data"))
         await ws_manager.send_call_event(
             "call_completed",
             campaign_id=campaign_id,
@@ -8111,6 +8325,8 @@ async def websocket_voice_demo(websocket: WebSocket):
             result=result,
             provider="demo_mic",
             client_id=client_id,
+            agent_id=agent_id,
+            node=current_node or None,
         )
         # Also push the completed result directly to the voice WebSocket so the
         # frontend Demo page (which listens on liveSocket.onmessage) can render
@@ -8124,6 +8340,10 @@ async def websocket_voice_demo(websocket: WebSocket):
             }))
         except Exception:
             pass  # WebSocket may already be closed — that's fine
+        try:
+            await websocket.close(code=1000, reason="Conversation completed")
+        except Exception:
+            pass
         # Persist to DB
         try:
             await db.append_call_result(campaign_id, result)
@@ -8137,38 +8357,30 @@ async def websocket_voice_demo(websocket: WebSocket):
 def _resolve_schema(agent_id: str) -> str:
     """
     Resolve the agent schema path from agent_id.
-    Always reads from disk — never cached — so fine-tuning changes apply immediately.
+    Always reads from disk — never cached — so edits apply to the next call.
+
+    An agent with its own file (db/agents/<id>.json) always uses it. Earlier, the agent's
+    *name* was also tried as a folder name first, so an agent called "Healthcare" or "Real
+    Estate" silently ran the built-in demo flow of that folder instead of its own.
     """
+    agent_id = str(agent_id or "default").strip() or "default"
     if agent_id in ("real-estate-demo", "default"):
         agent_id = "real_estate_sales"
-    
-    # Resolve friendly name from fallback JSON file to match split directory layouts
-    aliases = [agent_id]
-    fallback_file = os.path.join(AGENTS_DIR, f"{agent_id}.json")
-    if os.path.exists(fallback_file):
-        try:
-            with open(fallback_file, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                friendly_name = data.get("agent_name")
-                if friendly_name:
-                    friendly_name_clean = str(friendly_name).strip().lower().replace(" ", "_")
-                    aliases.append(friendly_name_clean)
-                    aliases.append(str(friendly_name).strip().lower())
-        except Exception:
-            pass
 
-    if agent_id == "real_estate_sales":
-        aliases.append("real_estate")
-        
+    own_file = os.path.join(AGENTS_DIR, f"{agent_id}.json")
+    if os.path.exists(own_file) and agent_id not in ("real_estate_sales", "healthcare"):
+        return own_file
+
+    # Built-in demo ids (marketplace cards): a split-layout folder if there is one.
+    aliases = [agent_id, "real_estate"] if agent_id == "real_estate_sales" else [agent_id]
     for alias in aliases:
         dir_path = os.path.join(AGENTS_DIR, alias)
         if os.path.isdir(dir_path):
             return dir_path
 
-    if os.path.exists(fallback_file):
-        return fallback_file
-    default = os.path.join(os.path.dirname(__file__), "Updated_Real_Estate_Agent.json")
-    return default
+    if os.path.exists(own_file):
+        return own_file
+    return os.path.join(os.path.dirname(__file__), "Updated_Real_Estate_Agent.json")
 
 
 # ── Entry Point ───────────────────────────────────────────────────────────────

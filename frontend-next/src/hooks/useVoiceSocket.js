@@ -1,11 +1,38 @@
 import { useState, useRef, useCallback } from 'react';
 
+// How long to keep retrying the call connection. The free Render backend sleeps when idle
+// and takes up to ~90s to wake, and phone browsers give up on a single attempt much sooner.
+const CONNECT_DEADLINE_MS = 120000;
+const RETRY_DELAY_MS = 3000;
+const SINGLE_ATTEMPT_TIMEOUT_MS = 20000;
+
+function micErrorMessage(err) {
+  const name = err?.name || '';
+  if (name === 'NotAllowedError' || name === 'SecurityError' || name === 'PermissionDeniedError') {
+    return 'Microphone access was blocked. Allow the microphone for this site in your browser settings, then tap Start again.';
+  }
+  if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+    return 'No microphone was found on this device.';
+  }
+  if (name === 'NotReadableError' || name === 'TrackStartError' || name === 'AbortError') {
+    return 'The microphone is busy in another app (for example a phone or video call). Close that app and tap Start again.';
+  }
+  return 'Could not start the microphone. Please reload the page and try again.';
+}
+
 export function useVoiceSocket(agentId, activeClient, options = {}) {
   const [isConnected, setIsConnected] = useState(false);
   const [statusText, setStatusText] = useState('Idle');
+  const [errorText, setErrorText] = useState('');
+  const [isConnecting, setIsConnecting] = useState(false);
   const [transcripts, setTranscripts] = useState([]);
   const [events, setEvents] = useState([]);
-  
+  // The flow node the agent is at ({id, name, type, position, total}), the nodes the call has
+  // been through, and the call summary the server sends when the call ends.
+  const [currentNode, setCurrentNode] = useState(null);
+  const [visitedNodeIds, setVisitedNodeIds] = useState([]);
+  const [callResult, setCallResult] = useState(null);
+
   const wsRef = useRef(null);
   const audioCtxRef = useRef(null);
   const activeGainNodeRef = useRef(null);
@@ -15,8 +42,15 @@ export function useVoiceSocket(agentId, activeClient, options = {}) {
   const nextStartTimeRef = useRef(0);
   const pingIntervalRef = useRef(null);
   const reconnectTimeoutRef = useRef(null);
+  const attemptTimeoutRef = useRef(null);
   const shouldReconnectRef = useRef(false);
-  
+  const sessionRef = useRef(0); // bumps on every connect/disconnect so stale async work stops
+  const wakeLockRef = useRef(null);
+  const visibilityHandlerRef = useRef(null);
+  const endingRef = useRef(false);      // we asked the server to end the call and await its summary
+  const hangupTimerRef = useRef(null);
+  const isDemoRef = useRef(false);      // /api/voice-demo answers end_call; /api/voice-live doesn't
+
   // Statistical Jitter Tracking
   const lastPacketAtRef = useRef(0);
   const emaJitterRef = useRef(50); // Default 50ms jitter estimate
@@ -24,10 +58,11 @@ export function useVoiceSocket(agentId, activeClient, options = {}) {
   const expectsGenHeaderRef = useRef(false);
   const lastMicStatsAtRef = useRef(0);
 
-  const cleanupMediaAndAudio = useCallback(() => {
+  const stopMicCapture = useCallback(() => {
     if (micWorkletNodeRef.current) {
       try {
-        micWorkletNodeRef.current.port.onmessage = null;
+        if (micWorkletNodeRef.current.port) micWorkletNodeRef.current.port.onmessage = null;
+        micWorkletNodeRef.current.onaudioprocess = null;
         micWorkletNodeRef.current.disconnect();
       } catch (_) {}
       micWorkletNodeRef.current = null;
@@ -39,21 +74,48 @@ export function useVoiceSocket(agentId, activeClient, options = {}) {
       micSilentGainRef.current = null;
     }
     if (micStreamRef.current) {
-      micStreamRef.current.getTracks().forEach(t => t.stop());
+      micStreamRef.current.getTracks().forEach(t => { t.onended = null; t.stop(); });
       micStreamRef.current = null;
-    }
-    if (audioCtxRef.current) {
-      audioCtxRef.current.close().catch(() => {});
-      audioCtxRef.current = null;
     }
     if (pingIntervalRef.current) {
       clearInterval(pingIntervalRef.current);
       pingIntervalRef.current = null;
     }
+    if (attemptTimeoutRef.current) {
+      clearTimeout(attemptTimeoutRef.current);
+      attemptTimeoutRef.current = null;
+    }
+    if (visibilityHandlerRef.current) {
+      document.removeEventListener('visibilitychange', visibilityHandlerRef.current);
+      visibilityHandlerRef.current = null;
+    }
+    if (wakeLockRef.current) {
+      wakeLockRef.current.release().catch(() => {});
+      wakeLockRef.current = null;
+    }
+  }, []);
+
+  // Close the audio output, after `delayMs` so audio already scheduled (the goodbye) can finish.
+  // Only this call's context is closed, even if a new call has started meanwhile.
+  const closeAudio = useCallback((delayMs = 0) => {
+    const ctx = audioCtxRef.current;
+    audioCtxRef.current = null;
     activeGainNodeRef.current = null;
     activeGenIdRef.current = 0;
     expectsGenHeaderRef.current = false;
     nextStartTimeRef.current = 0;
+    if (!ctx) return;
+    ctx.onstatechange = null;
+    const close = () => ctx.close().catch(() => {});
+    if (delayMs > 0) setTimeout(close, delayMs);
+    else close();
+  }, []);
+
+  // How long until the audio already scheduled has played, in ms.
+  const remainingPlaybackMs = useCallback(() => {
+    const ctx = audioCtxRef.current;
+    if (!ctx) return 0;
+    return Math.max(0, (nextStartTimeRef.current - ctx.currentTime) * 1000);
   }, []);
 
   const toPcm16Buffer = useCallback((audioChunk) => {
@@ -74,6 +136,9 @@ export function useVoiceSocket(agentId, activeClient, options = {}) {
   }, []);
 
   const logMicChunkStats = useCallback((audioChunk) => {
+    const now = performance.now();
+    if (now - lastMicStatsAtRef.current < 1000) return;
+    lastMicStatsAtRef.current = now;
     let f32;
     if (audioChunk instanceof ArrayBuffer) {
       const i16 = new Int16Array(audioChunk);
@@ -88,200 +153,302 @@ export function useVoiceSocket(agentId, activeClient, options = {}) {
     if (!f32.length) return;
     let energy = 0;
     for (let i = 0; i < f32.length; i++) energy += f32[i] * f32[i];
-    const rms = Math.sqrt(energy / f32.length);
-    const now = performance.now();
-    if (now - lastMicStatsAtRef.current >= 1000) {
-      console.debug('[VOICE] mic chunk', {
-        samples: f32.length,
-        rms: Number(rms.toFixed(4)),
-        sampleRate: audioCtxRef.current?.sampleRate || 0,
-        wsOpen: wsRef.current?.readyState === WebSocket.OPEN,
-      });
-      lastMicStatsAtRef.current = now;
-    }
+    console.debug('[VOICE] mic chunk', {
+      samples: f32.length,
+      rms: Number(Math.sqrt(energy / f32.length).toFixed(4)),
+      sampleRate: audioCtxRef.current?.sampleRate || 0,
+      wsOpen: wsRef.current?.readyState === WebSocket.OPEN,
+    });
   }, []);
 
-  const disconnect = useCallback(() => {
+  const teardown = useCallback((status = 'Session ended', playOutMs = 0) => {
+    sessionRef.current += 1;
     shouldReconnectRef.current = false;
+    endingRef.current = false;
+    if (hangupTimerRef.current) {
+      clearTimeout(hangupTimerRef.current);
+      hangupTimerRef.current = null;
+    }
     if (wsRef.current) {
+      wsRef.current.onopen = null;
       wsRef.current.onclose = null;
       wsRef.current.onerror = null;
       wsRef.current.onmessage = null;
-      wsRef.current.close();
+      try { wsRef.current.close(); } catch (_) {}
       wsRef.current = null;
     }
-    cleanupMediaAndAudio();
+    stopMicCapture();
+    closeAudio(playOutMs);
     if (reconnectTimeoutRef.current) {
       clearTimeout(reconnectTimeoutRef.current);
       reconnectTimeoutRef.current = null;
     }
-    
+
     setIsConnected(false);
-    setStatusText('Session ended');
-  }, [cleanupMediaAndAudio]);
+    setIsConnecting(false);
+    setStatusText(status);
+  }, [stopMicCapture, closeAudio]);
+
+  // End the call. On demo calls the server is asked to wrap up first, so the call summary
+  // (what the agent collected) arrives before the line closes; a stalled server gets 4s.
+  const disconnect = useCallback(() => {
+    const ws = wsRef.current;
+    if (!isDemoRef.current || !ws || ws.readyState !== WebSocket.OPEN) {
+      teardown();
+      return;
+    }
+    endingRef.current = true;
+    setStatusText('Ending call...');
+    stopMicCapture();
+    try { ws.send(JSON.stringify({ type: 'end_call' })); } catch (_) {}
+    if (hangupTimerRef.current) clearTimeout(hangupTimerRef.current);
+    hangupTimerRef.current = setTimeout(() => teardown('Call ended'), 4000);
+  }, [teardown, stopMicCapture]);
+
+  const requestWakeLock = useCallback(async () => {
+    // Keeps the phone screen on during the call; a locked screen suspends the mic and audio.
+    try {
+      if (navigator.wakeLock?.request && document.visibilityState === 'visible') {
+        wakeLockRef.current = await navigator.wakeLock.request('screen');
+      }
+    } catch (_) {}
+  }, []);
 
   const connect = useCallback(async (isDemo = false, leadName = 'Demo User', isReconnect = false, callOptions = {}) => {
-    if (!isReconnect) disconnect();
-    if (reconnectTimeoutRef.current) {
-      clearTimeout(reconnectTimeoutRef.current);
-      reconnectTimeoutRef.current = null;
+    if (!isReconnect) teardown();
+    const session = ++sessionRef.current;
+    const isStale = () => sessionRef.current !== session;
+    isDemoRef.current = Boolean(isDemo);
+    setErrorText('');
+    setIsConnecting(true);
+    if (!isReconnect) {
+      setCurrentNode(null);
+      setVisitedNodeIds([]);
+      setCallResult(null);
     }
-    
+
+    const fail = (message) => {
+      if (isStale()) return;
+      teardown(message);
+      setErrorText(message);
+    };
+
+    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+      fail('This browser cannot use the microphone here. Open the link in Chrome or Safari (it must start with https://).');
+      return;
+    }
+
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) {
+      fail('This browser does not support live audio. Please use a recent Chrome or Safari.');
+      return;
+    }
+
+    setStatusText('Starting microphone...');
+
+    // iPhone (Safari 17+): play through the speaker even when the ringer switch is on silent,
+    // and keep the mic and playback in one audio session.
     try {
-      if (!isReconnect) setStatusText('Initialising audio...');
-      
-      const ctx = new (window.AudioContext || window.webkitAudioContext)(); // Use hardware rate for stability
-      audioCtxRef.current = ctx;
-      if (ctx.state === 'suspended') await ctx.resume();
+      if (navigator.audioSession) navigator.audioSession.type = 'play-and-record';
+    } catch (_) {}
 
-      const newGain = ctx.createGain();
-      newGain.gain.value = 1;
-      newGain.connect(ctx.destination);
-      activeGainNodeRef.current = newGain;
+    // Create and resume the AudioContext and ask for the mic straight away, while we are
+    // still inside the tap. Phones (iOS especially) only allow this from a user gesture.
+    const ctx = new AudioCtx();
+    audioCtxRef.current = ctx;
+    const resumed = ctx.resume().catch(() => {});
 
-      // Unlock browser autoplay policy immediately on user click gesture
-      try {
-        const unlockBuf = ctx.createBuffer(1, 1, 24000);
-        const unlockSrc = ctx.createBufferSource();
-        unlockSrc.buffer = unlockBuf;
-        unlockSrc.connect(newGain);
-        unlockSrc.start(0);
-      } catch (_) {}
+    let mic;
+    try {
+      mic = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
+    } catch (err) {
+      console.error('[VOICE] getUserMedia failed', err);
+      fail(micErrorMessage(err));
+      return;
+    }
+    if (isStale()) {
+      mic.getTracks().forEach(t => t.stop());
+      return;
+    }
+    micStreamRef.current = mic;
+    await resumed;
 
-      let workletLoaded = false;
+    const newGain = ctx.createGain();
+    newGain.gain.value = 1;
+    newGain.connect(ctx.destination);
+    activeGainNodeRef.current = newGain;
 
-      // Implement AudioWorklet Load (REQUIRED for zero-stutter)
+    // Unlock browser autoplay by playing one silent sample.
+    try {
+      const unlockBuf = ctx.createBuffer(1, 1, 24000);
+      const unlockSrc = ctx.createBufferSource();
+      unlockSrc.buffer = unlockBuf;
+      unlockSrc.connect(newGain);
+      unlockSrc.start(0);
+    } catch (_) {}
+
+    // Phones suspend audio when the screen locks, the app is switched or a call comes in
+    // (iOS reports "interrupted"). Resume as soon as the page is visible again.
+    const resumeIfNeeded = () => {
+      const live = audioCtxRef.current;
+      if (live && live.state !== 'running' && live.state !== 'closed' && document.visibilityState === 'visible') {
+        live.resume().catch(() => {});
+      }
+    };
+    ctx.onstatechange = resumeIfNeeded;
+    visibilityHandlerRef.current = () => {
+      resumeIfNeeded();
+      if (document.visibilityState === 'visible' && !wakeLockRef.current) requestWakeLock();
+    };
+    document.addEventListener('visibilitychange', visibilityHandlerRef.current);
+    requestWakeLock();
+
+    mic.getAudioTracks().forEach((track) => {
+      track.onended = () => {
+        if (isStale()) return;
+        fail('The microphone was turned off (another app may have taken it). Tap Start again.');
+      };
+    });
+
+    // Mic capture -> 16 kHz PCM16. Chunks are only sent once the socket is open.
+    const source = ctx.createMediaStreamSource(mic);
+    const silentGain = ctx.createGain();
+    silentGain.gain.value = 0;
+    silentGain.connect(ctx.destination);
+    micSilentGainRef.current = silentGain;
+
+    let workletLoaded = false;
+    if (ctx.audioWorklet?.addModule) {
       try {
         await ctx.audioWorklet.addModule('/audio-worklet-processor.js');
         workletLoaded = true;
       } catch (e) {
-        console.warn("AudioWorklet failed, falling back to ScriptProcessor (Degraded)", e);
+        console.warn('AudioWorklet failed, falling back to ScriptProcessor (Degraded)', e);
       }
+    }
+    if (isStale()) return;
 
-      const clientId = encodeURIComponent(activeClient);
-      const encodedLead = encodeURIComponent(leadName);
-      let queryStr = `agentId=${encodeURIComponent(agentId)}&leadName=${encodedLead}`;
-      if (isDemo) queryStr += `&clientId=${clientId}`;
-      const effectiveTts = callOptions?.ttsProvider || options?.ttsProvider;
-      const effectiveVoice = callOptions?.voice || options?.voice;
-      const effectiveStt = callOptions?.sttProvider || options?.sttProvider;
-      if (effectiveTts) queryStr += `&ttsProvider=${encodeURIComponent(effectiveTts)}`;
-      if (effectiveVoice) queryStr += `&voice=${encodeURIComponent(effectiveVoice)}`;
-      if (effectiveStt) queryStr += `&sttProvider=${encodeURIComponent(effectiveStt)}`;
+    if (workletLoaded) {
+      const workletNode = new AudioWorkletNode(ctx, 'mic-capture-processor');
+      source.connect(workletNode);
+      workletNode.connect(silentGain);
+      micWorkletNodeRef.current = workletNode;
+      // The mic stays open while the agent talks (browser echo cancellation removes
+      // its voice), so the caller can interrupt; the server decides what counts.
+      workletNode.port.onmessage = (e) => {
+        if (wsRef.current?.readyState === WebSocket.OPEN) {
+          logMicChunkStats(e.data);
+          wsRef.current.send(toPcm16Buffer(e.data));
+        }
+      };
+    } else {
+      const processor = ctx.createScriptProcessor(2048, 1, 1);
+      source.connect(processor);
+      processor.connect(silentGain);
+      micWorkletNodeRef.current = processor;
 
-      const endpoint = isDemo 
-        ? `api/voice-demo?${queryStr}`
-        : `api/voice-live?${queryStr}`;
+      let buffer = [];
+      let inputPointer = 0;
+      const ratio = ctx.sampleRate / 16000;
 
-      // Build WebSocket URL from the backend API URL.
-      // In production, NEXT_PUBLIC_API_URL should be set to the Railway backend URL
-      // (e.g. https://your-app.up.railway.app). In dev, fall back to localhost:8000.
-      const API = process.env.NEXT_PUBLIC_API_URL || `http://localhost:8000`;
-      const WS_URL = API.replace(/^https/, 'wss').replace(/^http/, 'ws').replace(/\/$/, '');
-      const wsUrl = `${WS_URL}/${endpoint}`;
-      console.log("WS URL:", wsUrl);
+      processor.onaudioprocess = (e) => {
+        const inp = e.inputBuffer.getChannelData(0);
+        for (let i = 0; i < inp.length; i++) buffer.push(inp[i]);
+
+        const outputSamples = [];
+        while (inputPointer < buffer.length) {
+          const index = Math.floor(inputPointer);
+          const nextIndex = index + 1;
+          const frac = inputPointer - index;
+          const s0 = buffer[index];
+          const s1 = nextIndex < buffer.length ? buffer[nextIndex] : s0;
+          outputSamples.push(s0 + frac * (s1 - s0));
+          inputPointer += ratio;
+        }
+
+        const consumed = Math.floor(inputPointer);
+        if (consumed > 0) {
+          buffer = buffer.slice(consumed);
+          inputPointer -= consumed;
+        }
+
+        if (outputSamples.length > 0 && wsRef.current?.readyState === WebSocket.OPEN) {
+          const i16 = new Int16Array(outputSamples.length);
+          for (let j = 0; j < outputSamples.length; j++) {
+            const s = Math.max(-1, Math.min(1, outputSamples[j]));
+            i16[j] = s < 0 ? s * 32768 : s * 32767;
+          }
+          logMicChunkStats(i16.buffer);
+          wsRef.current.send(i16.buffer);
+        }
+      };
+    }
+
+    const clientId = encodeURIComponent(activeClient || '');
+    const encodedLead = encodeURIComponent(leadName);
+    let queryStr = `agentId=${encodeURIComponent(agentId)}&leadName=${encodedLead}`;
+    if (isDemo) queryStr += `&clientId=${clientId}`;
+    const effectiveTts = callOptions?.ttsProvider || options?.ttsProvider;
+    const effectiveVoice = callOptions?.voice || options?.voice;
+    const effectiveStt = callOptions?.sttProvider || options?.sttProvider;
+    if (effectiveTts) queryStr += `&ttsProvider=${encodeURIComponent(effectiveTts)}`;
+    if (effectiveVoice) queryStr += `&voice=${encodeURIComponent(effectiveVoice)}`;
+    if (effectiveStt) queryStr += `&sttProvider=${encodeURIComponent(effectiveStt)}`;
+
+    const endpoint = isDemo ? `api/voice-demo?${queryStr}` : `api/voice-live?${queryStr}`;
+    const API = process.env.NEXT_PUBLIC_API_URL || `http://localhost:8000`;
+    const WS_URL = API.replace(/^https/, 'wss').replace(/^http/, 'ws').replace(/\/$/, '');
+    const wsUrl = `${WS_URL}/${endpoint}`;
+    const startedAt = Date.now();
+
+    if (!isReconnect) {
+      setTranscripts([]);
+      setEvents([]);
+    }
+
+    const openSocket = (attempt) => {
+      if (isStale()) return;
+      setStatusText(attempt === 1 ? 'Connecting to Priya...' : 'Waking up the voice server, this can take up to a minute...');
+      console.log(`WS URL (attempt ${attempt}):`, wsUrl);
+
+      let opened = false;
       const socket = new WebSocket(wsUrl);
       socket.binaryType = 'arraybuffer';
       wsRef.current = socket;
       shouldReconnectRef.current = true;
 
-      socket.onopen = async () => {
-        console.log("[WS] Connected to", wsUrl);
+      // A sleeping server can leave the handshake hanging; abandon it and try again.
+      attemptTimeoutRef.current = setTimeout(() => {
+        if (!opened && wsRef.current === socket) {
+          try { socket.close(); } catch (_) {}
+          retryOrFail();
+        }
+      }, SINGLE_ATTEMPT_TIMEOUT_MS);
+
+      const retryOrFail = () => {
+        if (isStale() || wsRef.current !== socket) return;
+        socket.onopen = socket.onclose = socket.onerror = socket.onmessage = null;
+        wsRef.current = null;
+        clearTimeout(attemptTimeoutRef.current);
+        if (Date.now() - startedAt + RETRY_DELAY_MS < CONNECT_DEADLINE_MS) {
+          reconnectTimeoutRef.current = setTimeout(() => openSocket(attempt + 1), RETRY_DELAY_MS);
+        } else {
+          fail('Could not reach the voice server. Check your internet connection and tap Start again.');
+        }
+      };
+
+      socket.onopen = () => {
+        opened = true;
+        setIsConnecting(false);
+        clearTimeout(attemptTimeoutRef.current);
+        console.log('[WS] Connected to', wsUrl);
         setIsConnected(true);
         setStatusText('🔴 Listening — speak now');
-        
-        if (ctx && ctx.state === "suspended") {
-          ctx.resume().then(() => {
-            console.log("[FRONTEND] AudioContext resumed, state is now:", ctx.state);
-          }).catch(err => console.error("[FRONTEND] AudioContext resume failed:", err));
-        } else if (ctx) {
-          console.log("[FRONTEND] AudioContext state on connect:", ctx.state);
-        }
-        
-        if (!isReconnect) {
-          setTranscripts([]);
-          setEvents([]);
-        }
-
-        const mic = await navigator.mediaDevices.getUserMedia({
-          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
-        });
-        micStreamRef.current = mic;
-        
-        const source = ctx.createMediaStreamSource(mic);
-        
-        // Handshake: Tell server we are sending exactly 16kHz audio
+        resumeIfNeeded();
+        // Handshake: tell the server we are sending exactly 16kHz audio
         socket.send(JSON.stringify({ type: 'mic_ready', sampleRate: 16000 }));
-        
-        if (workletLoaded) {
-          const workletNode = new AudioWorkletNode(ctx, 'mic-capture-processor');
-          const silentGain = ctx.createGain();
-          silentGain.gain.value = 0;
-          source.connect(workletNode);
-          workletNode.connect(silentGain);
-          silentGain.connect(ctx.destination);
-          micWorkletNodeRef.current = workletNode;
-          micSilentGainRef.current = silentGain;
-          // The mic stays open while the agent talks (browser echo cancellation removes
-          // its voice), so the caller can interrupt; the server decides what counts.
-          workletNode.port.onmessage = (e) => {
-            if (wsRef.current?.readyState === WebSocket.OPEN) {
-              logMicChunkStats(e.data);
-              wsRef.current.send(toPcm16Buffer(e.data));
-            }
-          };
-        } else {
-          // Fallback if worklet failed
-          const processor = ctx.createScriptProcessor(2048, 1, 1);
-          const silentGain = ctx.createGain();
-          silentGain.gain.value = 0;
-          source.connect(processor);
-          processor.connect(silentGain);
-          silentGain.connect(ctx.destination);
-
-          let buffer = [];
-          let inputPointer = 0;
-          const ratio = ctx.sampleRate / 16000;
-
-          processor.onaudioprocess = (e) => {
-            const inp = e.inputBuffer.getChannelData(0);
-            for (let i = 0; i < inp.length; i++) {
-              buffer.push(inp[i]);
-            }
-            
-            const outputSamples = [];
-            while (inputPointer < buffer.length) {
-              const index = Math.floor(inputPointer);
-              const nextIndex = index + 1;
-              const frac = inputPointer - index;
-              
-              const s0 = buffer[index];
-              const s1 = nextIndex < buffer.length ? buffer[nextIndex] : s0;
-              const interpolated = s0 + frac * (s1 - s0);
-              outputSamples.push(interpolated);
-              inputPointer += ratio;
-            }
-            
-            const consumed = Math.floor(inputPointer);
-            if (consumed > 0) {
-              buffer = buffer.slice(consumed);
-              inputPointer -= consumed;
-            }
-
-            if (outputSamples.length > 0) {
-              const i16 = new Int16Array(outputSamples.length);
-              for (let j = 0; j < outputSamples.length; j++) {
-                const s = Math.max(-1, Math.min(1, outputSamples[j]));
-                i16[j] = s < 0 ? s * 32768 : s * 32767;
-              }
-              logMicChunkStats(i16.buffer);
-              if (wsRef.current?.readyState === WebSocket.OPEN) {
-                wsRef.current.send(i16.buffer);
-              }
-            }
-          };
-        }
-
         pingIntervalRef.current = setInterval(() => {
           if (wsRef.current?.readyState === WebSocket.OPEN) {
             wsRef.current.send(JSON.stringify({ type: 'ping' }));
@@ -289,15 +456,37 @@ export function useVoiceSocket(agentId, activeClient, options = {}) {
         }, 5000);
       };
 
+      const noteNode = (node) => {
+        if (!node?.id) return;
+        setCurrentNode(node);
+        setVisitedNodeIds((ids) => (ids.includes(node.id) ? ids : [...ids, node.id]));
+      };
+
       socket.onmessage = (e) => {
+        if (typeof e.data === 'string') {
+          try {
+            const msg = JSON.parse(e.data);
+            if (msg.type === 'call_completed') {
+              setEvents(prev => [...prev, msg]);
+              setCallResult(msg.result || null);
+              if (endingRef.current) teardown('Call ended');
+              return;
+            }
+          } catch (_) {
+            // not JSON: handled below
+          }
+        }
         const liveCtx = audioCtxRef.current;
         if (!liveCtx) return;
-        
+
         if (typeof e.data === 'string') {
           try {
             const msg = JSON.parse(e.data);
             if (msg.type === 'transcript') {
               setTranscripts(prev => [...prev, msg]);
+              if (msg.node) noteNode(msg.node);
+            } else if (msg.type === 'node') {
+              noteNode(msg.node);
             } else if (msg.type === 'cancel') {
               activeGenIdRef.current = (activeGenIdRef.current + 1);
               expectsGenHeaderRef.current = false;
@@ -309,38 +498,34 @@ export function useVoiceSocket(agentId, activeClient, options = {}) {
                 oldGain.gain.setValueAtTime(oldGain.gain.value, ct);
                 oldGain.gain.linearRampToValueAtTime(0, ct + 0.05);
 
-                const newGain = liveCtx.createGain();
-                newGain.gain.value = 1;
-                newGain.connect(liveCtx.destination);
-                activeGainNodeRef.current = newGain;
+                const replacementGain = liveCtx.createGain();
+                replacementGain.gain.value = 1;
+                replacementGain.connect(liveCtx.destination);
+                activeGainNodeRef.current = replacementGain;
               }
               nextStartTimeRef.current = 0;
             } else if (msg.type === 'gen_id') {
               activeGenIdRef.current = typeof msg.value === 'number' ? msg.value : (activeGenIdRef.current + 1);
               expectsGenHeaderRef.current = false;
 
-              if (liveCtx) {
-                if (activeGainNodeRef.current) {
-                  const ct = liveCtx.currentTime;
-                  const oldGain = activeGainNodeRef.current;
-                  try {
-                    oldGain.gain.cancelScheduledValues(ct);
-                    oldGain.gain.setValueAtTime(oldGain.gain.value, ct);
-                    oldGain.gain.linearRampToValueAtTime(0, ct + 0.03);
-                    setTimeout(() => {
-                      try { oldGain.disconnect(); } catch (_) {}
-                    }, 50);
-                  } catch (_) {}
-                }
-                const newGain = liveCtx.createGain();
-                newGain.gain.value = 1;
-                newGain.connect(liveCtx.destination);
-                activeGainNodeRef.current = newGain;
+              if (activeGainNodeRef.current) {
+                const ct = liveCtx.currentTime;
+                const oldGain = activeGainNodeRef.current;
+                try {
+                  oldGain.gain.cancelScheduledValues(ct);
+                  oldGain.gain.setValueAtTime(oldGain.gain.value, ct);
+                  oldGain.gain.linearRampToValueAtTime(0, ct + 0.03);
+                  setTimeout(() => {
+                    try { oldGain.disconnect(); } catch (_) {}
+                  }, 50);
+                } catch (_) {}
               }
+              const replacementGain = liveCtx.createGain();
+              replacementGain.gain.value = 1;
+              replacementGain.connect(liveCtx.destination);
+              activeGainNodeRef.current = replacementGain;
               nextStartTimeRef.current = 0;
-              if (liveCtx && liveCtx.state === 'suspended') {
-                liveCtx.resume().catch(err => console.warn('[FRONTEND] ctx.resume on gen_id failed:', err));
-              }
+              resumeIfNeeded();
             } else if (msg.type?.startsWith('call_')) {
               setEvents(prev => [...prev, msg]);
             } else if (msg.type === 'ping') {
@@ -359,48 +544,34 @@ export function useVoiceSocket(agentId, activeClient, options = {}) {
         // Binary PCM from server (supports both with/without 4-byte GenID header).
         if (e.data.byteLength < 2) return;
         let payloadOffset = 0;
-        let incomingGenId = null;
         if (expectsGenHeaderRef.current && e.data.byteLength > 4) {
-          const view = new DataView(e.data);
-          incomingGenId = view.getInt32(0, true);
+          const incomingGenId = new DataView(e.data).getInt32(0, true);
           if (incomingGenId < activeGenIdRef.current) return;
           payloadOffset = 4;
         }
 
         const payloadBytes = e.data.byteLength - payloadOffset;
         if (payloadBytes < 2) return;
-        console.log(`[FRONTEND] Audio Chunk Received: ${e.data.byteLength} bytes (payload: ${payloadBytes} bytes) genId=${incomingGenId}`);
         const pcmData = new Int16Array(e.data, payloadOffset, Math.floor(payloadBytes / 2));
-        if (pcmData.length === 0) return; // Guard against empty audio chunks
+        if (pcmData.length === 0) return;
 
-        // ── CRITICAL: Resume AudioContext if suspended (browser autoplay policy) ──
-        // The AudioContext may start suspended after creation outside a direct user
-        // gesture. We must resume it before scheduling any audio buffers, otherwise
-        // all scheduled buffers pile up silently and nothing plays.
-        if (liveCtx.state === 'suspended') {
-          liveCtx.resume().then(() => {
-            console.log('[FRONTEND] AudioContext resumed on audio receive, state:', liveCtx.state);
-          }).catch(err => console.warn('[FRONTEND] ctx.resume on binary audio failed:', err));
-        }
+        // Audio can be suspended by the browser (autoplay policy, screen lock); resume first.
+        resumeIfNeeded();
 
-        // Guard: ensure gain node is still alive before connecting
         if (!activeGainNodeRef.current) {
           const recoveryGain = liveCtx.createGain();
           recoveryGain.gain.value = 1;
           recoveryGain.connect(liveCtx.destination);
           activeGainNodeRef.current = recoveryGain;
-          console.warn('[FRONTEND] Gain node was null — recreated recovery gain node');
         }
 
         const floatData = new Float32Array(pcmData.length);
         for (let i = 0; i < pcmData.length; i++) floatData[i] = pcmData[i] / 32768;
-        console.log(`[FRONTEND] Audio Decoded: Float32Array length=${floatData.length}. Buffer scheduling next.`);
-        
-        // 4. STATISTICAL ADAPTIVE JITTER BUFFER
+
+        // Statistical adaptive jitter estimate
         const nowReal = performance.now();
         if (lastPacketAtRef.current > 0) {
-          const delta = nowReal - lastPacketAtRef.current;
-          const jitter = Math.abs(delta - 20); // ideal interval 20ms
+          const jitter = Math.abs(nowReal - lastPacketAtRef.current - 20); // ideal interval 20ms
           emaJitterRef.current = emaJitterRef.current * 0.9 + jitter * 0.1;
         }
         lastPacketAtRef.current = nowReal;
@@ -410,42 +581,46 @@ export function useVoiceSocket(agentId, activeClient, options = {}) {
         const src = liveCtx.createBufferSource();
         src.buffer = buf;
         src.connect(activeGainNodeRef.current);
-        
+
         const ctxNow = liveCtx.currentTime;
-        const initialLead = 0.03; // 30ms initial lead for sub-50ms ultra-low latency
-        
-        // Only reset nextStartTimeRef if buffer underflowed (nextStartTime is in the past)
+        // Phones have more output latency and jitter than desktops; give them a bigger head start.
+        const initialLead = Math.min(0.15, 0.03 + emaJitterRef.current / 1000);
         if (nextStartTimeRef.current < ctxNow) {
           nextStartTimeRef.current = ctxNow + initialLead;
         }
-        
         src.start(nextStartTimeRef.current);
         nextStartTimeRef.current += buf.duration;
       };
 
       socket.onclose = (event) => {
-        console.log("WebSocket closed", event?.code, event?.reason);
-        shouldReconnectRef.current = false;
-        cleanupMediaAndAudio();
+        console.log('WebSocket closed', event?.code, event?.reason);
+        if (!opened) {
+          retryOrFail(); // the server was probably still waking up
+          return;
+        }
+        if (isStale()) return;
         wsRef.current = null;
-        setIsConnected(false);
-        setStatusText('Disconnected. Tap Start again.');
-      };
-      
-      socket.onerror = (err) => {
-        console.error("WebSocket error", err);
-        setStatusText('Voice server error.');
-        disconnect();
+        // The agent may have just said goodbye: stop listening now, but let the audio already
+        // queued finish before closing the speaker.
+        teardown(
+          event?.reason === 'Conversation completed' ? 'The agent ended the call.' : 'Call ended. Tap Start to talk again.',
+          remainingPlaybackMs() + 300,
+        );
       };
 
-    } catch (err) {
-      console.error(err);
-      setStatusText('Mic access denied or server unreachable.');
-      disconnect();
-    }
-  }, [agentId, activeClient, cleanupMediaAndAudio, disconnect, logMicChunkStats, toPcm16Buffer]);
+      socket.onerror = (err) => {
+        // onclose always follows and decides whether to retry.
+        console.error('WebSocket error', err);
+      };
+    };
+
+    openSocket(1);
+  }, [agentId, activeClient, teardown, logMicChunkStats, toPcm16Buffer, requestWakeLock, remainingPlaybackMs]);
 
   const clearTranscripts = () => setTranscripts([]);
 
-  return { connect, disconnect, isConnected, statusText, transcripts, events, clearTranscripts };
+  return {
+    connect, disconnect, isConnected, isConnecting, statusText, errorText, transcripts, events, clearTranscripts,
+    currentNode, visitedNodeIds, callResult,
+  };
 }

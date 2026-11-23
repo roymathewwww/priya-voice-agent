@@ -58,14 +58,16 @@ services:
         value: "false"
       - key: STT_DISABLE_AGENT_OVERRIDES
         value: "true"
+      # Sarvam: free tier, Indian voices, and the agent's chosen Sarvam voice is used. (Cartesia's
+      # credit ran out (402) and Smallest has English/Hindi disabled for this account.)
       - key: TTS_PROVIDER
-        value: cartesia
+        value: sarvam
       - key: TTS_DISABLE_AGENT_OVERRIDES
         value: "true"
       - key: TTS_FALLBACK_ENABLED
         value: "true"
       - key: TTS_FALLBACK_PROVIDER
-        value: smallest
+        value: edge
       - key: CARTESIA_MODEL_ID
         value: sonic-3.6
       - key: CARTESIA_VOICE_ID

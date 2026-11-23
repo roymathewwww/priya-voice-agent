@@ -4,17 +4,21 @@ import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
-  ArrowRight, BarChart3, ChevronLeft, ChevronRight, Globe, Phone, Play, Plus, Radio, RefreshCw, Rocket,
-  Sparkles, Trash2, Upload, Wallet, X,
+  ArrowRight, BarChart3, Bot, ChevronLeft, ChevronRight, GitBranch, Globe, LayoutGrid, Pencil, Phone, PhoneCall, Play, Plus,
+  Radio, RefreshCw, Rocket, Sparkles, Trash2, Upload, X,
 } from 'lucide-react';
 import DashboardLayout from '@/components/DashboardLayout';
+import AgentFormModal from '@/components/AgentFormModal';
+import FlowPreviewModal from '@/components/FlowPreviewModal';
 import RequestAgentModal from '@/components/RequestAgentModal';
+import TestCallModal from '@/components/TestCallModal';
 import { useAuth, clientProfile } from '@/context/AuthContext';
 import { getProviderLabel, getProviderShortLabel } from '@/lib/providerDisplay';
 import { domainIcon } from '@/lib/domains';
+import { AGENT_TYPE_ICONS, AGENT_TYPE_TEMPLATES } from '@/lib/agentTemplates';
 import {
-  Badge, Button, ButtonLink, Callout, CountUp, EmptyState, Field, IconButton, Listbox, Modal, OptionCard, OptionGroup,
-  PageHeader, Panel, SegmentedControl, Skeleton, SkeletonRows, EASE_OUT,
+  Badge, Button, ButtonLink, Callout, CountUp, EmptyState, Field, IconButton, Modal, OptionCard, OptionGroup,
+  PageHeader, Panel, SegmentedControl, Skeleton, SkeletonRows, EASE_OUT, useConfirm, useToast,
 } from '@/components/ui';
 
 const API = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
@@ -117,7 +121,9 @@ function liveEventLabel(eventType) {
 }
 
 export default function ClientDashboard() {
-  const { activeClient, currentRole, user, clientAssignment } = useAuth();
+  const { activeClient, currentRole, user, clientAssignment, refreshClientAssignment } = useAuth();
+  const toast = useToast();
+  const confirm = useConfirm();
   const profile = currentRole === 'client' && user?.clientId
     ? { name: user.clientName || user.name, agent: user.agentName || 'Assigned Agent', agentId: user.agentId }
     : clientProfile[activeClient];
@@ -134,6 +140,73 @@ export default function ClientDashboard() {
   const agentName = activeAgent?.name || user?.agentName || profile?.agent || 'Assigned Agent';
   const assignedProvider = activeAgent?.provider || 'demo';
   const clientId = user?.clientId || activeClient;
+  const tenantHeaders = {
+    ...(clientId ? { 'X-Tenant-ID': clientId } : {}),
+    ...(user?.email ? { 'X-User-Email': user.email } : {}),
+  };
+  const myAgentIds = useMemo(() => new Set(availableAgents.map((a) => a.id)), [availableAgents]);
+
+  // My agents: create / edit / test call / flow
+  const [agentForm, setAgentForm] = useState(null);       // { agent } (null agent = create)
+  const [testCallAgent, setTestCallAgent] = useState(null);
+  const [flowAgent, setFlowAgent] = useState(null);
+  const [flowPreview, setFlowPreview] = useState(null);
+  const [flowLoading, setFlowLoading] = useState(false);
+  const [flowError, setFlowError] = useState('');
+
+  const openFlow = async (agent) => {
+    setFlowAgent(agent);
+    setFlowPreview(null);
+    setFlowError('');
+    setFlowLoading(true);
+    try {
+      const res = await fetch(`${API}/api/agents/${agent.id}/flow-preview`, { headers: tenantHeaders });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.detail || 'The flow could not be loaded.');
+      setFlowPreview(body);
+    } catch (err) {
+      setFlowError(err.message || 'The flow could not be loaded.');
+    } finally {
+      setFlowLoading(false);
+    }
+  };
+
+  const saveFlow = async (draft) => {
+    const res = await fetch(`${API}/api/agents/${flowAgent.id}/flow-v2-draft`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', ...tenantHeaders },
+      body: JSON.stringify(draft),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.detail || 'Flow save failed');
+    setFlowPreview(body);
+    refreshClientAssignment?.();
+    if (body?.publish?.published_live) {
+      toast.success('Flow saved and live', 'The next call follows the updated flow.');
+    } else {
+      toast.success('Flow draft saved', 'Live calls keep the published flow until it is promoted.');
+    }
+  };
+
+  const deleteAgent = async (agent) => {
+    const ok = await confirm({
+      title: `Delete ${agent.name || 'this agent'}?`,
+      message: 'The agent and its flow are removed. Campaigns it already ran keep their results.',
+      confirmLabel: 'Delete agent',
+      tone: 'danger',
+    });
+    if (!ok) return;
+    try {
+      const res = await fetch(`${API}/api/agents/${agent.id}`, { method: 'DELETE', headers: tenantHeaders });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.detail || 'The agent could not be deleted.');
+      toast.success('Agent deleted', agent.name || agent.id);
+      if (selectedAgentId === agent.id) setSelectedAgentId('');
+      refreshClientAssignment?.();
+    } catch (err) {
+      toast.error('Delete failed', err.message);
+    }
+  };
 
   // Domain Marketplace State
   const [domains, setDomains] = useState([]);
@@ -205,12 +278,15 @@ export default function ClientDashboard() {
   
   // unified activities feed
   const [recentActivities, setRecentActivities] = useState([]);
+  const [activityTotals, setActivityTotals] = useState({ campaigns: 0, testCalls: 0, requests: 0 });
   const [activityLoading, setActivityLoading] = useState(true);
   const [lastActivityRefresh, setLastActivityRefresh] = useState('');
   
   const [liveEvents, setLiveEvents] = useState([]);
   const [liveSocketStatus, setLiveSocketStatus] = useState('connecting');
   const liveSocketRef = useRef(null);
+  const myAgentIdsRef = useRef(new Set());
+  const myCampaignIdsRef = useRef(new Set());
 
   const providerOptions = useMemo(() => {
     const slugs = ['demo'];
@@ -263,10 +339,10 @@ export default function ClientDashboard() {
         }
       }
 
-      // Format campaign launches and demo calls
+      // Browser test calls (demo_mic) vs. campaigns (simulated 'demo' or real phone calls).
       const campaignActivities = fetchedCampaigns.map((c) => ({
         id: c.id,
-        type: c.telephony_provider === 'demo' ? 'demo_call' : 'campaign',
+        type: c.telephony_provider === 'demo_mic' ? 'demo_call' : 'campaign',
         title: c.name || c.id,
         status: c.status || 'Pending',
         detail: `${c.lead_count ?? 0} lead${c.lead_count === 1 ? '' : 's'} · ${c.result_count ?? 0} result${c.result_count === 1 ? '' : 's'}`,
@@ -291,6 +367,11 @@ export default function ClientDashboard() {
       });
 
       setRecentActivities(combined.slice(0, 10));
+      setActivityTotals({
+        campaigns: campaignActivities.filter((a) => a.type === 'campaign').length,
+        testCalls: campaignActivities.filter((a) => a.type === 'demo_call').length,
+        requests: requestActivities.length,
+      });
       setLastActivityRefresh(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
     } catch (error) {
       console.error('Failed to load recent activity feed', error);
@@ -298,6 +379,11 @@ export default function ClientDashboard() {
       setActivityLoading(false);
     }
   }, [clientId, currentRole, userEmail]);
+
+  useEffect(() => { myAgentIdsRef.current = myAgentIds; }, [myAgentIds]);
+  useEffect(() => {
+    myCampaignIdsRef.current = new Set(recentActivities.filter((a) => a.type !== 'custom_request').map((a) => a.id));
+  }, [recentActivities]);
 
   const shouldAutoRefreshCampaigns = useMemo(() => (
     recentActivities.some((act) => act.type !== 'custom_request' && ['active', 'pending'].includes(String(act.status || '').toLowerCase()))
@@ -329,6 +415,10 @@ export default function ClientDashboard() {
       try {
         const message = JSON.parse(event.data);
         if (!(String(message.type || '').startsWith('call_') || message.type === 'campaign_completed')) return;
+        // Show only this account's calls: its own agents' test calls and its own campaigns.
+        const mine = (message.agentId && myAgentIdsRef.current.has(message.agentId))
+          || myCampaignIdsRef.current.has(message.campaignId);
+        if (!mine) return;
         const key = [
           message.type,
           message.campaignId,
@@ -347,6 +437,7 @@ export default function ClientDashboard() {
               leadName: message.leadName || 'Lead',
               status: message.status || '',
               snippet: message.snippet || message.message || '',
+              node: message.currentNode?.name || '',
               provider: message.provider || selectedProvider,
               receivedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
             },
@@ -510,11 +601,14 @@ export default function ClientDashboard() {
         eyebrow="Workspace"
         title="Marketplace"
         accent="dashboard"
-        description={`Welcome back, ${profile?.name || user?.name || 'there'}. Try a pre-configured demo agent, launch a campaign, or request an agent built around your own workflows.`}
+        description={`Welcome back, ${profile?.name || user?.name || 'there'}. Build and test your own agents, try a demo agent, or launch a campaign.`}
         actions={(
           <>
             <Button variant="secondary" icon={<Sparkles size={14} />} onClick={() => setShowRequestModal(true)}>
-              Request custom agent
+              Request custom setup
+            </Button>
+            <Button variant="secondary" icon={<Plus size={14} />} onClick={() => setAgentForm({ agent: null })}>
+              Create agent
             </Button>
             {availableAgents.length > 0 && (
               <Button
@@ -555,8 +649,8 @@ export default function ClientDashboard() {
           <div className="row g-3">
             {[
               { n: '01', title: 'Try a demo agent', desc: 'Pick any domain below and talk to its agent from your browser.' },
-              { n: '02', title: 'Request your custom agent', desc: "Tell us about your calls — we'll configure scripts, voices and integrations.", action: () => setShowRequestModal(true) },
-              { n: '03', title: 'Launch your first campaign', desc: 'Once an agent is assigned to you, upload leads and start calling.' },
+              { n: '02', title: 'Create your own agent', desc: 'Pick an industry, write its script and test-call it from your browser.', action: () => setAgentForm({ agent: null }), actionLabel: 'Create agent' },
+              { n: '03', title: 'Launch your first campaign', desc: 'Upload leads and let your agent call them.' },
             ].map((step) => (
               <div key={step.n} className="col-md-4">
                 <div className="h-100 p-3" style={{ border: '1px solid rgba(255,255,255,0.1)', borderRadius: 16, background: 'rgba(255,255,255,0.03)' }}>
@@ -565,7 +659,7 @@ export default function ClientDashboard() {
                   <div className="mt-1" style={{ fontSize: 13, color: 'var(--paper-500)', lineHeight: 1.5 }}>{step.desc}</div>
                   {step.action && (
                     <button type="button" className="cc-btn cc-btn--light cc-btn--sm mt-3" onClick={step.action}>
-                      Start request <ArrowRight size={12} />
+                      {step.actionLabel || 'Start'} <ArrowRight size={12} />
                     </button>
                   )}
                 </div>
@@ -580,21 +674,10 @@ export default function ClientDashboard() {
         <div className="col-lg-8">
           <Panel
             className="h-100"
-            title="Available AI voice agents"
-            subtitle="Domain schemas are loaded dynamically. Run a demo call on any flow structure."
+            title="Demo agents"
+            subtitle="Ready-made agents for each industry. Try one, then create your own below."
             actions={(
               <div className="d-flex align-items-center gap-2 flex-wrap">
-                {availableAgents.length > 1 && (
-                  <Listbox
-                    ariaLabel="Active agent"
-                    value={agentId}
-                    onChange={setSelectedAgentId}
-                    align="right"
-                    minWidth={180}
-                    renderValue={(option) => <span><span className="cc-label me-2">Active</span>{option.label}</span>}
-                    options={availableAgents.map((agent) => ({ value: agent.id, label: agent.name }))}
-                  />
-                )}
                 {!domainsLoading && domains.length > 0 && (
                   <>
                     <IconButton size="sm" label="Scroll left" onClick={() => handleScroll('left')} disabled={!canScrollLeft} style={{ opacity: canScrollLeft ? 1 : 0.4 }}>
@@ -671,26 +754,26 @@ export default function ClientDashboard() {
           </Panel>
         </div>
 
-        {/* SYSTEM CREDITS & STATUS */}
+        {/* WORKSPACE */}
         <div className="col-lg-4">
           <section className="cc-panel cc-panel--ink h-100 p-4 d-flex flex-column justify-content-between" style={{ backgroundImage: 'var(--pattern-rings-ink), var(--gradient-ink)', backgroundSize: '360px 360px, auto', backgroundPosition: '160% 120%, 0 0', backgroundRepeat: 'no-repeat' }}>
             <div>
               <div className="d-flex align-items-center justify-content-between">
-                <span className="cc-label" style={{ color: 'var(--paper-500)' }}>System credits &amp; status</span>
-                <Wallet size={17} style={{ color: 'var(--paper-400)' }} />
+                <span className="cc-label" style={{ color: 'var(--paper-500)' }}>Your workspace</span>
+                <LayoutGrid size={17} style={{ color: 'var(--paper-400)' }} />
               </div>
               <div className="d-flex align-items-baseline gap-2 mt-3">
                 <span style={{ fontSize: 44, fontWeight: 600, letterSpacing: '-0.04em', color: 'var(--paper-50)', lineHeight: 1 }}>
-                  <CountUp value={12450} />
+                  <CountUp value={availableAgents.length} />
                 </span>
-                <span style={{ color: 'var(--paper-500)', fontSize: 13 }}>outbound mins</span>
+                <span style={{ color: 'var(--paper-500)', fontSize: 13 }}>agent{availableAgents.length === 1 ? '' : 's'}</span>
               </div>
             </div>
             <div className="row g-2 mt-4">
               {[
-                ['Available', `${domains.length || 6} Domains`],
-                ['Demo remaining', '60 Mins'],
-                ['Assigned', `${availableAgents.length || 1} Agents`],
+                ['Campaigns', activityTotals.campaigns],
+                ['Test calls', activityTotals.testCalls],
+                ['Requests', activityTotals.requests],
               ].map(([label, value]) => (
                 <div key={label} className="col-4">
                   <div className="h-100 p-2" style={{ border: '1px solid rgba(255,255,255,0.1)', borderRadius: 12, background: 'rgba(255,255,255,0.04)' }}>
@@ -704,6 +787,59 @@ export default function ClientDashboard() {
         </div>
       </div>
 
+      {/* MY AGENTS */}
+      <Panel
+        className="mb-4"
+        icon={<Bot size={16} />}
+        title="My agents"
+        subtitle="Agents on your account. Test-call one from your browser, edit its settings or its conversation flow; the next call uses your changes."
+        actions={<Button size="sm" icon={<Plus size={13} />} onClick={() => setAgentForm({ agent: null })}>Create agent</Button>}
+      >
+        {availableAgents.length === 0 ? (
+          <EmptyState
+            compact
+            art="agent"
+            title="No agents yet"
+            description="Create an agent for your industry, then test-call it right here."
+            actions={<Button icon={<Plus size={14} />} onClick={() => setAgentForm({ agent: null })}>Create agent</Button>}
+          />
+        ) : (
+          <div className="row g-3">
+            {availableAgents.map((agent) => {
+              const TypeIcon = AGENT_TYPE_ICONS[agent.agent_type] || Bot;
+              return (
+                <div key={agent.id} className="col-md-6 col-xl-4">
+                  <article className="cc-tile h-100 d-flex flex-column" style={{ background: 'var(--color-white)', padding: 16 }}>
+                    <div className="d-flex align-items-start gap-3">
+                      <span className="cc-avatar cc-avatar--square cc-avatar--ink"><TypeIcon size={17} strokeWidth={1.6} /></span>
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div className="cc-strong cc-truncate" title={agent.name}>{agent.name || 'Unnamed agent'}</div>
+                        <div className="cc-muted cc-truncate" style={{ fontSize: 12.5 }}>
+                          {AGENT_TYPE_TEMPLATES[agent.agent_type]?.label || agent.agent_type || 'Voice agent'} · {agent.language || 'English'}
+                        </div>
+                      </div>
+                      {agent.id === (clientAssignment?.assignment?.agentId) && <Badge tone="paper">Default</Badge>}
+                    </div>
+                    <div className="d-flex flex-wrap gap-1 mt-3">
+                      {(agent.data_fields || []).slice(0, 4).map((field) => (
+                        <span key={field} className="cc-chip"><span>{field}</span></span>
+                      ))}
+                      {(agent.data_fields || []).length > 4 && <span className="cc-faint" style={{ fontSize: 12 }}>+{agent.data_fields.length - 4}</span>}
+                    </div>
+                    <div className="d-flex flex-wrap gap-2 mt-auto pt-3">
+                      <Button size="sm" icon={<PhoneCall size={12} />} onClick={() => setTestCallAgent(agent)}>Test call</Button>
+                      <Button size="sm" variant="secondary" icon={<Pencil size={12} />} onClick={() => setAgentForm({ agent })}>Edit</Button>
+                      <Button size="sm" variant="secondary" icon={<GitBranch size={12} />} onClick={() => openFlow(agent)}>Flow</Button>
+                      <Button size="sm" variant="danger" icon={<Trash2 size={12} />} onClick={() => deleteAgent(agent)} aria-label={`Delete ${agent.name || 'agent'}`} title="Delete agent" />
+                    </div>
+                  </article>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </Panel>
+
       {/* RECENT ACTIVITY */}
       <Panel
         className="mb-4"
@@ -712,7 +848,7 @@ export default function ClientDashboard() {
         title="Recent activity"
         subtitle={(
           <>
-            Unified logs for campaign launches, custom request submissions, and demo call sessions.
+            Your campaigns, browser test calls and custom setup requests.
             {shouldAutoRefreshCampaigns && <span className="ms-2" style={{ color: 'var(--live-700)', fontWeight: 600 }}>● Auto-refresh on</span>}
             {lastActivityRefresh && <span className="ms-2 cc-faint">Updated {lastActivityRefresh}</span>}
           </>
@@ -732,7 +868,7 @@ export default function ClientDashboard() {
             options={[
               { value: 'all', label: 'All', count: recentActivities.length },
               { value: 'campaign', label: 'Campaigns', count: activityCounts.campaign || 0 },
-              { value: 'demo_call', label: 'Demo calls', count: activityCounts.demo_call || 0 },
+              { value: 'demo_call', label: 'Test calls', count: activityCounts.demo_call || 0 },
               { value: 'custom_request', label: 'Requests', count: activityCounts.custom_request || 0 },
             ]}
           />
@@ -769,7 +905,7 @@ export default function ClientDashboard() {
                     </td>
                     <td>
                       <Badge tone={activity.type === 'campaign' ? 'ink' : activity.type === 'demo_call' ? 'live' : 'paper'}>
-                        {activity.type === 'campaign' ? 'Outbound campaign' : activity.type === 'demo_call' ? 'Demo call' : 'Custom request'}
+                        {activity.type === 'campaign' ? 'Campaign' : activity.type === 'demo_call' ? 'Test call' : 'Custom request'}
                       </Badge>
                     </td>
                     <td><Badge tone={activityStatusTone(activity.status)} dot>{activity.status}</Badge></td>
@@ -798,7 +934,7 @@ export default function ClientDashboard() {
           flush
           icon={<Radio size={16} />}
           title="Live activity feed"
-          subtitle="Latest live routing signals and campaign updates."
+          subtitle="Your calls as they happen, with the flow step the agent is on."
           actions={(
             <Badge tone={liveSocketStatus === 'connected' ? 'live' : liveSocketStatus === 'error' ? 'danger' : 'neutral'} dot>
               {liveSocketStatus}
@@ -816,6 +952,7 @@ export default function ClientDashboard() {
                     <th>Event</th>
                     <th>Lead</th>
                     <th>Status</th>
+                    <th>Flow step</th>
                     <th>Provider</th>
                   </tr>
                 </thead>
@@ -827,6 +964,7 @@ export default function ClientDashboard() {
                         <td className="cc-cell-primary">{event.label}</td>
                         <td>{event.leadName}</td>
                         <td><Badge tone="neutral">{event.status || event.snippet || 'Update'}</Badge></td>
+                        <td>{event.node ? <Badge tone="live" dot>{event.node}</Badge> : <span className="cc-faint">—</span>}</td>
                         <td className="cc-muted" style={{ fontSize: 12.5 }}>{getProviderShortLabel('telephony', event.provider || selectedProvider)}</td>
                       </motion.tr>
                     ))}
@@ -874,6 +1012,14 @@ export default function ClientDashboard() {
               required
             />
           </Field>
+
+          {availableAgents.length > 1 && (
+            <Field label="Agent" htmlFor="launch-agent">
+              <select id="launch-agent" className="cc-select" value={agentId} onChange={(e) => setSelectedAgentId(e.target.value)}>
+                {availableAgents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+              </select>
+            </Field>
+          )}
 
           <Field label="Calling mode">
             <OptionGroup label="Calling mode" columns={2}>
@@ -980,6 +1126,36 @@ export default function ClientDashboard() {
           </div>
         </form>
       </Modal>
+
+      <AgentFormModal
+        open={Boolean(agentForm)}
+        agent={agentForm?.agent || null}
+        onClose={() => setAgentForm(null)}
+        onSaved={() => refreshClientAssignment?.()}
+        lockedEmail={user?.email || ''}
+        headers={tenantHeaders}
+      />
+
+      {testCallAgent && (
+        <TestCallModal
+          agent={testCallAgent}
+          clientId={clientId}
+          leadName={user?.name || 'Guest'}
+          headers={tenantHeaders}
+          onClose={() => { setTestCallAgent(null); loadRecentActivity({ silent: true }); }}
+        />
+      )}
+
+      {flowAgent && (
+        <FlowPreviewModal
+          agent={flowAgent}
+          preview={flowPreview}
+          loading={flowLoading}
+          error={flowError}
+          onClose={() => { setFlowAgent(null); setFlowPreview(null); setFlowError(''); }}
+          onSave={saveFlow}
+        />
+      )}
 
       {/* REQUEST CUSTOM AGENT MODAL */}
       <RequestAgentModal

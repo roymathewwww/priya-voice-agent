@@ -79,6 +79,7 @@ except ImportError:
     SystemFrame = object
 
 from llm.llm import generate_response
+from llm.flow_engine import describe_node
 from llm.language_utils import LanguageTracker, analyze_user_text, localize_template
 from llm.state_manager import StateManager
 from llm.pipeline_logger import pipeline_logger
@@ -299,6 +300,14 @@ class RealEstateLLMProcessor(FrameProcessor):
     def _fallback_reply(self) -> str:
         return "[apologetic] " + localize_template(random.choice(self._fallback_replies), self.current_language)
 
+    def _current_node(self) -> dict | None:
+        """The flow node the call is at, sent with each reply so live views can show it."""
+        try:
+            return describe_node(self.state_manager) if self.state_manager else None
+        except Exception as exc:
+            logger.debug("[PIPELINE] LLM -> could not describe current node: %s", exc)
+            return None
+
     async def process_frame(self, frame: Frame, direction: FrameDirection = None):  # type: ignore
         print("LLM RECEIVED:", type(frame), frame, direction)
         frame_type = type(frame).__name__
@@ -339,7 +348,11 @@ class RealEstateLLMProcessor(FrameProcessor):
 
         if isinstance(frame, StartFrame) and not self._booted:
             self._booted = True
+            # reset_state() clears conversation_data, which also held the caller's name the call
+            # was started with; keep it so the agent can greet them by name.
+            known = {k: self.state_manager.conversation_data.get(k) for k in ("name", "lead_name")}
             self.state_manager.reset_state()
+            self.state_manager.conversation_data.update({k: v for k, v in known.items() if v})
             pipeline_logger.log_event("call_started", {"start_node": self.state_manager.start_node_id})
             await self.push_frame(frame, direction)
 
@@ -371,6 +384,7 @@ class RealEstateLLMProcessor(FrameProcessor):
                 _ensure_frame_runtime_attrs(frame_out)
                 frame_out.gen_id = self._current_gen_id
                 frame_out.voiced_text = voiced
+                frame_out.node = self._current_node()
                 self._track_reply(frame_out)
                 await self.push_frame(frame_out, direction)
             return
@@ -517,17 +531,26 @@ class RealEstateLLMProcessor(FrameProcessor):
         _ensure_frame_runtime_attrs(frame_out)
         frame_out.gen_id = self._current_gen_id # TAG THE REPLY
         frame_out.voiced_text = voiced
+        frame_out.node = self._current_node()
         self._track_reply(frame_out)
         try:
             await self.push_frame(frame_out, direction)
             logger.info("[PIPELINE] LLM -> Forwarded agent reply frame gen_id=%d", self._current_gen_id)
 
-            # Prevent premature tear-down: Only push EndFrame if user explicitly wants to end the call
+            # Prevent premature tear-down: only end the call when the caller says goodbye, or when
+            # an agent's own flow reaches one of its "End call" steps.
             is_explicit_farewell = any(w in user_text.lower() for w in ["bye", "goodbye", "hang up", "cut the call", "disconnect", "thank you bye", "alvida"])
-            if is_terminal and is_explicit_farewell:
-                logger.info("[PIPELINE] LLM -> Terminal state reached with user farewell. Sending EndFrame.")
+            flow_reached_end = bool(getattr(self.state_manager, "flow_end_call", False)) and not llm_failed
+            if is_terminal and (is_explicit_farewell or flow_reached_end):
+                logger.info(
+                    "[PIPELINE] LLM -> Terminal state reached (%s). Sending EndFrame.",
+                    "caller said goodbye" if is_explicit_farewell else "flow reached an end step",
+                )
                 from pipecat.frames.frames import EndFrame
-                await asyncio.sleep(2.0)  # Ensure TTS has full time to finish playing goodbye audio
+                if self.state_manager:
+                    self.state_manager._session_ended = True
+                # The TTS stage holds the EndFrame until the goodbye is fully synthesized.
+                await asyncio.sleep(2.0)
                 await self.push_frame(EndFrame(), direction)
             elif is_terminal:
                 logger.info("[PIPELINE] LLM -> Node reached concluding step, but keeping call alive for any further user inquiries.")

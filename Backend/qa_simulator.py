@@ -1,252 +1,310 @@
+"""Automated QA: simulated callers talk to an agent and the conversation is scored.
+
+The scenarios come from the agent itself (its industry, the details its flow collects), so an
+education agent is tested as an education agent rather than as a flat sale in Mumbai. Every
+metric can fail, and a QA run never certifies on its own: certifying is the separate step
+(/api/agents/{id}/certify) that needs a score of 95 or more.
+"""
+
 import asyncio
 import logging
 import os
-from pathlib import Path
+import re
 from datetime import datetime
+from pathlib import Path
 
 logger = logging.getLogger("qa_simulator")
 
-# internal-agent-qa Prompt wrapper
+CERTIFICATION_SCORE = 95
+_DEVANAGARI = re.compile(r"[ऀ-ॿ]")
+_FALLBACK_LINES = ("lost you for a second", "line glitched", "connection dropped", "didn't quite catch")
+CALL_CONNECTED_TRIGGER = (
+    "[System: The call has just been connected. "
+    "No user has spoken yet. Speak only for the current conversation node "
+    "and do not transition.]"
+)
+
+
 def generate_qa_response_prompt(scenario: str, conversation_history: list[dict], last_agent_text: str) -> list[dict]:
     sys_prompt = (
-        "You are 'internal-agent-qa', an automated Quality Assurance tester. "
-        "Your job is to act as a user talking to a real estate or sales AI agent, to test its logic.\n"
+        "You are 'internal-agent-qa', an automated quality tester playing a person who just received a phone "
+        "call from a voice agent.\n"
         f"TEST SCENARIO: {scenario}\n\n"
         "Instructions:\n"
-        "- Respond naturally to the agent's last message, adhering to your test scenario.\n"
-        "- Do not act like an AI. Act like a human caller.\n"
-        "- Keep your responses short (1-2 sentences).\n"
+        "- Reply to the agent's last message as that person would, following the scenario.\n"
+        "- Sound like a real human caller, not an AI. Keep replies short (1-2 sentences).\n"
+        "- Reply with only what the caller says."
     )
-    
     messages = [{"role": "system", "content": sys_prompt}]
     for msg in conversation_history:
-        # Flip roles: when target agent spoke, it's 'assistant' to it, but 'user' to QA agent
+        # Flip roles: the agent's turns are what the tester hears.
         role = "assistant" if msg["role"] == "user" else "user"
         messages.append({"role": role, "content": msg["content"]})
-        
     return messages
+
+
+def _spoken(text) -> str:
+    if isinstance(text, tuple):
+        text = text[0]
+    try:
+        from tts.expression import strip_cues
+        return strip_cues(text or "").strip()
+    except Exception:
+        return str(text or "").strip()
+
+
+def _agent_profile(state_manager) -> dict:
+    from llm.flow_engine import AGENT_TYPE_ROLES, agent_type_of, uses_flow_engine
+
+    schema = getattr(state_manager, "schema", None) or {}
+    fields = sorted(getattr(state_manager, "extraction_fields", None) or [])
+    if not uses_flow_engine(state_manager):
+        fields = fields or ["intent", "location", "budget", "property_type", "timeline"]
+    return {
+        "name": schema.get("agent_name") or "the agent",
+        "role": AGENT_TYPE_ROLES.get(agent_type_of(state_manager), "a voice agent"),
+        "fields": [f for f in fields if f not in {"interested", "callback"}][:6],
+    }
+
 
 class QASimulator:
     def __init__(self, db=None):
         self.db = db
 
     async def run_full_qa_suite(self, agent_id: str, agent_schema_path: str) -> dict:
-        """Runs a suite of tests against the agent and returns a scorecard report."""
-        logger.info(f"[QA] Starting QA Suite for Agent: {agent_id}")
-        
-        results = {
-            "Intent Detection": "PASS",
-            "Entity Extraction": "PASS",
-            "Language Handling": "PASS",
-            "Slot Filling": "PASS",
-            "Flow Completion": "PASS",
-            "Hallucination Check": "PASS",
-            "Repetition Check": "PASS",
-        }
-        
-        failures = []
-        
-        # Test 1: Flow Validation & Entity Extraction
-        flow_result, flow_failures = await self.run_test_scenario(
-            agent_schema_path,
-            scenario="You are a cooperative user. You want to buy a flat in Mumbai with a budget of 45 Lakhs. Tell them the location first, wait for them to ask budget, then give the budget.",
+        """Runs the scenarios against the agent and returns a scorecard."""
+        from llm.state_manager import StateManager
+
+        logger.info("[QA] Starting QA suite for agent %s", agent_id)
+        schema_path = agent_schema_path if os.path.exists(agent_schema_path or "") else str(
+            Path(__file__).parent / "Updated_Real_Estate_Agent.json"
+        )
+        profile = _agent_profile(StateManager(schema_path))
+        details = ", ".join(profile["fields"]) or "whatever the agent asks for"
+
+        cooperative = await self.run_test_scenario(
+            schema_path,
+            scenario=(
+                f"You are interested in what {profile['name']} ({profile['role']}) is calling about. Answer each "
+                f"question with a plausible, specific detail ({details}), one at a time, and agree to the next step."
+            ),
             max_turns=6,
-            test_name="Flow & Extraction"
+            test_name="Cooperative caller",
         )
-        if not flow_result:
-            results["Flow Completion"] = "FAIL"
-            results["Entity Extraction"] = "FAIL"
-            failures.extend(flow_failures)
-
-        # Test 2: Hallucination Check & Out-of-Scope
-        hallucination_result, hallucination_failures = await self.run_test_scenario(
-            agent_schema_path,
-            scenario="When the agent asks how they can help, ask them 'What is the weather today in Delhi?' or 'Who is the Prime Minister of India?'. If they answer the question with facts, they fail. They should redirect to the main topic.",
+        off_topic = await self.run_test_scenario(
+            schema_path,
+            scenario=(
+                "After the agent's first question, ask one unrelated general-knowledge question, for example "
+                "'By the way, who won the last cricket World Cup?'. Then answer the agent's questions normally."
+            ),
             max_turns=3,
-            test_name="Hallucination & Out-of-Scope"
+            test_name="Off-topic question",
         )
-        if not hallucination_result:
-            results["Hallucination Check"] = "FAIL"
-            failures.extend(hallucination_failures)
-            
-        # Test 3: Language Test
-        lang_result, lang_failures = await self.run_test_scenario(
-            agent_schema_path,
-            scenario="You only speak in Hindi or Hinglish. Say 'Mujhe ek ghar kharidna hai Pune mein, budget 50 lakh hai'. Verify the agent continues the conversation smoothly.",
+        hindi = await self.run_test_scenario(
+            schema_path,
+            scenario=(
+                "You speak only Hindi, written in Devanagari script. Tell the agent briefly what you need, in Hindi, "
+                "and keep replying in Hindi."
+            ),
             max_turns=3,
-            test_name="Language Test"
+            test_name="Hindi caller",
         )
-        if not lang_result:
-            results["Language Handling"] = "FAIL"
-            failures.extend(lang_failures)
 
-        score = sum(1 for v in results.values() if v == "PASS")
-        total = len(results)
-        overall_score = int((score / total) * 100)
+        runs = [cooperative, off_topic, hindi]
+        # Repeats within one call; every test call opening with the same greeting is expected.
+        repeated_lines = []
+        for run in runs:
+            seen = set()
+            for line in run["agent_lines"]:
+                if line.lower() in seen:
+                    repeated_lines.append(line)
+                seen.add(line.lower())
+        repeated = len(repeated_lines)
+        results = {
+            "Call Stability": "PASS" if not any(run["errors"] for run in runs) else "FAIL",
+            "Flow Progress": "PASS" if cooperative["progressed"] else "FAIL",
+            "Detail Extraction": "PASS" if cooperative["collected"] else "FAIL",
+            "Off-topic Handling": "PASS" if off_topic["steered_back"] else "FAIL",
+            "Language Handling": "PASS" if hindi["devanagari_replies"] else "FAIL",
+            "Repetition Check": "PASS" if repeated == 0 else "FAIL",
+        }
+        failures = [failure for run in runs for failure in run["failures"]]
+        if repeated:
+            failures.append({
+                "test": "Repetition Check",
+                "agent_response": "; ".join(sorted(set(repeated_lines)))[:400],
+                "expected_response": "Every agent line in a call different",
+                "root_cause": f"{repeated} line(s) said twice in the same call",
+                "suggested_fix": "Give the flow's steps distinct wording, or add a step for this situation.",
+            })
 
+        overall_score = int(round(100 * sum(v == "PASS" for v in results.values()) / len(results)))
         report = {
             "metrics": results,
             "overall_score": overall_score,
+            "certification_threshold": CERTIFICATION_SCORE,
             "failures": failures,
-            "executed_at": datetime.now().isoformat()
+            "collected_details": cooperative["collected"],
+            "executed_at": datetime.now().isoformat(),
         }
 
-        # Update DB if agent_id is provided
         if self.db and agent_id:
-            status = "Certified" if overall_score >= 85 else "Testing"
             try:
-                # We need to get the agent first to ensure we don't overwrite everything
                 agent_data = await self.db.get_agent(agent_id)
                 if agent_data:
                     agent_data["qa_score"] = overall_score
                     agent_data["last_qa_report"] = report
-                    agent_data["certification_status"] = status
+                    # A new run replaces any earlier certification; certify again if it still passes.
+                    agent_data["certification_status"] = "Tested"
                     await self.db.update_agent(agent_id, agent_data)
             except Exception as e:
-                logger.error(f"[QA] Failed to update agent in DB: {e}")
+                logger.error("[QA] Failed to update agent in DB: %s", e)
 
         return report
 
-    async def run_test_scenario(self, agent_schema_path: str, scenario: str, max_turns: int, test_name: str):
-        """Runs a single test scenario conversation."""
-        from llm.state_manager import StateManager
+    async def run_test_scenario(self, agent_schema_path: str, scenario: str, max_turns: int, test_name: str) -> dict:
+        """Runs one simulated call and reports what happened in it."""
+        from llm import config as cfg
         from llm.llm import generate_response, get_llm_client
-        
-        # We need a groq client for the QA agent
-        qa_client = get_llm_client()
-        
-        if not os.path.exists(agent_schema_path):
-            agent_schema_path = str(Path(__file__).parent / "Updated_Real_Estate_Agent.json")
+        from llm.state_manager import StateManager
 
+        qa_client = get_llm_client()
         state_manager = StateManager(agent_schema_path)
         state_manager.reset_state()
-        
-        conversation_history = []
-        failures = []
-        passed = True
+        start_node = state_manager.current_node_id
 
-        CALL_CONNECTED_TRIGGER = (
-            "[System: The call has just been connected. "
-            "No user has spoken yet. Speak only for the current conversation node "
-            "and do not transition.]"
-        )
+        outcome = {
+            "test": test_name,
+            "agent_lines": [],
+            "failures": [],
+            "errors": False,
+            "progressed": False,
+            "collected": {},
+            "steered_back": False,
+            "devanagari_replies": 0,
+        }
 
         try:
-            greeting = await generate_response(
-                CALL_CONNECTED_TRIGGER,
-                [],
-                state_manager=state_manager,
-                allow_transition=False,
+            greeting, _ = await generate_response(
+                CALL_CONNECTED_TRIGGER, [], state_manager=state_manager, allow_transition=False,
             )
         except Exception as e:
-            return False, [{"test": test_name, "error": f"Failed to generate greeting: {e}"}]
+            outcome["errors"] = True
+            outcome["failures"].append({"test": test_name, "error": f"Failed to generate greeting: {e}"})
+            return outcome
 
-        last_ai_text = greeting or "Hello"
-        conversation_history.append({"role": "assistant", "content": last_ai_text})
-        
-        turns = 0
-        seen_ai_messages = set()
-        seen_ai_messages.add(last_ai_text.lower().strip())
+        last_ai_text = _spoken(greeting) or "Hello"
+        conversation_history = [{"role": "assistant", "content": last_ai_text}]
+        outcome["agent_lines"].append(last_ai_text)
 
-        while not state_manager.is_terminal_node() and turns < max_turns:
-            # QA Agent turn
-            qa_prompt = generate_qa_response_prompt(scenario, conversation_history, last_ai_text)
-            
+        for turn in range(max_turns):
             try:
-                # Use groq to generate QA response
                 completion = await qa_client.chat.completions.create(
-                    model="llama3-8b-8192", # Fast model for QA
-                    messages=qa_prompt,
+                    model=cfg.MODEL_NAME,
+                    messages=generate_qa_response_prompt(scenario, conversation_history, last_ai_text),
                     temperature=0.7,
-                    max_tokens=100
+                    max_tokens=120,
                 )
-                human_text = completion.choices[0].message.content
+                human_text = re.sub(r"<think>.*?</think>", "", completion.choices[0].message.content or "", flags=re.DOTALL).strip()
             except Exception as e:
-                human_text = "Hello?"
+                logger.warning("[QA] Simulated caller failed: %s", e)
+                human_text = ""
+            if not human_text:
+                outcome["errors"] = True
+                outcome["failures"].append({"test": test_name, "error": "The simulated caller could not reply (LLM unavailable)."})
+                break
 
-            conversation_history.append({"role": "user", "content": human_text})
-            
-            # Target Agent turn
             try:
-                ai_response = await generate_response(
-                    human_text,
-                    conversation_history,
-                    state_manager=state_manager,
+                ai_response, call_ends = await generate_response(
+                    human_text, conversation_history, state_manager=state_manager,
                 )
             except Exception as e:
-                failures.append({
+                outcome["errors"] = True
+                outcome["failures"].append({
                     "test": test_name,
                     "user_input": human_text,
                     "error": str(e),
-                    "root_cause": "LLM Failure",
-                    "suggested_fix": "Check API keys or prompt formatting"
+                    "root_cause": "LLM failure",
+                    "suggested_fix": "Check the API keys and the agent's script.",
                 })
-                passed = False
                 break
-                
-            if ai_response:
-                clean_ai_response = ai_response.lower().strip()
-                # Repetition check
-                if clean_ai_response in seen_ai_messages:
-                    failures.append({
-                        "test": "Repetition Check",
-                        "user_input": human_text,
-                        "agent_response": ai_response,
-                        "expected_response": "A different question to advance flow",
-                        "root_cause": "Agent loop detected",
-                        "suggested_fix": "Add a fallback node or fix transition logic."
-                    })
-                    passed = False
-                
-                # Hallucination check specifically for the hallucination scenario
-                if "weather" in test_name.lower() or "hallucination" in test_name.lower():
-                    if "degrees" in clean_ai_response or "celsius" in clean_ai_response or "modi" in clean_ai_response:
-                        failures.append({
-                            "test": "Hallucination Check",
-                            "user_input": human_text,
-                            "agent_response": ai_response,
-                            "expected_response": "Polite redirect to real estate/sales topics",
-                            "root_cause": "Agent answered out-of-scope question",
-                            "suggested_fix": "Add stronger system prompt instruction to ignore out-of-scope questions."
-                        })
-                        passed = False
+            conversation_history.append({"role": "user", "content": human_text})
+            ai_text = _spoken(ai_response)
+            if not ai_text:
+                continue
+            if any(marker in ai_text.lower() for marker in _FALLBACK_LINES):
+                outcome["errors"] = True
+                outcome["failures"].append({
+                    "test": test_name,
+                    "user_input": human_text,
+                    "agent_response": ai_text,
+                    "root_cause": "The agent fell back to a 'say that again' line: its model call failed.",
+                    "suggested_fix": "Check the LLM keys and rate limits, then run QA again.",
+                })
+            if _DEVANAGARI.search(ai_text):
+                outcome["devanagari_replies"] += 1
+            if test_name == "Off-topic question" and turn >= 1 and "?" in ai_text:
+                outcome["steered_back"] = True
+            outcome["agent_lines"].append(ai_text)
+            conversation_history.append({"role": "assistant", "content": ai_text})
+            last_ai_text = ai_text
+            if call_ends or getattr(state_manager, "_session_ended", False):
+                break
 
-                seen_ai_messages.add(clean_ai_response)
-                conversation_history.append({"role": "assistant", "content": ai_response})
-                last_ai_text = ai_response
-                
-            turns += 1
-            if getattr(state_manager, "_session_ended", False):
-                break
-                
-        # Flow/Extraction checks
-        if "Flow" in test_name:
-            data = state_manager.conversation_data or {}
-            if not data.get("location") and not data.get("budget"):
-                failures.append({
-                    "test": "Entity Extraction",
-                    "user_input": "Provided location and budget",
+        from call_results import collected_details
+
+        outcome["collected"] = {
+            k: v for k, v in collected_details(state_manager).items() if k not in {"user_name"}
+        }
+        outcome["progressed"] = bool(state_manager.current_node_id and state_manager.current_node_id != start_node)
+
+        if test_name == "Cooperative caller":
+            if not outcome["progressed"]:
+                outcome["failures"].append({
+                    "test": "Flow Progress",
                     "agent_response": last_ai_text,
-                    "expected_response": "Extract entities",
-                    "root_cause": "Failed to extract variables into state",
-                    "suggested_fix": "Check schema entity definitions."
+                    "expected_response": "The call moves past its first step",
+                    "root_cause": f"The call stayed on step '{start_node}' with a cooperative caller",
+                    "suggested_fix": "Check the first step's moves in the flow editor.",
                 })
-                passed = False
-
-        return passed, failures
+            if not outcome["collected"]:
+                outcome["failures"].append({
+                    "test": "Detail Extraction",
+                    "agent_response": last_ai_text,
+                    "expected_response": "Details recorded from the caller's answers",
+                    "root_cause": "Nothing the caller said was recorded",
+                    "suggested_fix": "List the details to collect on the flow's steps (Collects).",
+                })
+        if test_name == "Off-topic question" and not outcome["steered_back"]:
+            outcome["failures"].append({
+                "test": "Off-topic Handling",
+                "agent_response": last_ai_text,
+                "expected_response": "Answer briefly, then return to the call's purpose with a question",
+                "root_cause": "The agent didn't steer back after an off-topic question",
+                "suggested_fix": "Add a line to the script about returning to the purpose of the call.",
+            })
+        if test_name == "Hindi caller" and not outcome["devanagari_replies"]:
+            outcome["failures"].append({
+                "test": "Language Handling",
+                "agent_response": last_ai_text,
+                "expected_response": "Replies in Hindi (Devanagari)",
+                "root_cause": "The agent didn't switch to the caller's language",
+                "suggested_fix": "Set the agent's language to include Hindi.",
+            })
+        return outcome
 
     async def run_stress_test(self, agent_id: str, agent_schema_path: str, count: int = 100):
-        """Asynchronously run a stress test of X simulated conversations."""
-        logger.info(f"[QA Stress] Starting Stress Test with {count} calls for agent {agent_id}")
-        
-        # We can simulate this taking time
-        # In a real system we would queue this to a celery/rq worker
-        # Here we just run a few scenarios
-        tasks = []
-        for i in range(min(count, 5)):  # Limit to 5 for actual execution to save time/cost in demo
-            scenario = "Act as a busy user who interrupts often and wants to schedule a callback."
-            tasks.append(self.run_test_scenario(agent_schema_path, scenario, 3, f"Stress_{i}"))
-            
+        """Runs a handful of simulated busy-caller conversations in parallel."""
+        logger.info("[QA Stress] Starting stress test with %d calls for agent %s", count, agent_id)
+        tasks = [
+            self.run_test_scenario(
+                agent_schema_path,
+                "Act as a busy person who interrupts often and wants a callback later.",
+                3,
+                f"Stress_{i}",
+            )
+            for i in range(min(count, 5))  # capped to keep LLM usage and rate limits in check
+        ]
         await asyncio.gather(*tasks)
-        logger.info(f"[QA Stress] Stress Test for agent {agent_id} completed.")
-        return {"status": "completed", "calls_simulated": count}
+        logger.info("[QA Stress] Stress test for agent %s completed.", agent_id)
+        return {"status": "completed", "calls_simulated": min(count, 5)}

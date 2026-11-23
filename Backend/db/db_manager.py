@@ -79,6 +79,13 @@ def _client_id_for_email(email: str) -> str:
 # Low-level synchronous SQLite helpers (run inside thread executor)
 # ---------------------------------------------------------------------------
 
+def _qa_report_json(report) -> Optional[str]:
+    """The QA report as stored JSON text; a report read back from the DB is already text."""
+    if not report:
+        return None
+    return report if isinstance(report, str) else json.dumps(report)
+
+
 def _get_connection() -> sqlite3.Connection:
     conn = sqlite3.connect(str(DB_PATH), timeout=10, check_same_thread=False)
     conn.row_factory = sqlite3.Row
@@ -1398,7 +1405,7 @@ class DatabaseManager:
                         json.dumps(data.get("data_fields", [])),
                         data.get("schema_path"), data.get("client_id"),
                         data.get("certification_status", "Draft"), data.get("qa_score"),
-                        json.dumps(data.get("last_qa_report")) if data.get("last_qa_report") else None,
+                        _qa_report_json(data.get("last_qa_report")),
                         datetime.now().isoformat(),
                     )
                 )
@@ -1456,7 +1463,7 @@ class DatabaseManager:
                         data.get("client_id"),
                         data.get("certification_status", "Draft"),
                         data.get("qa_score"),
-                        json.dumps(data.get("last_qa_report")) if data.get("last_qa_report") else None,
+                        _qa_report_json(data.get("last_qa_report")),
                         agent_id,
                     ),
                 )
@@ -1466,6 +1473,31 @@ class DatabaseManager:
                 updated = dict(row)
                 updated["data_fields"] = json.loads(updated.get("data_fields") or "[]")
                 return updated
+            finally:
+                conn.close()
+        return await run_in_executor(_sync)
+
+    async def delete_agent(self, agent_id: str) -> bool:
+        """Delete an agent and what only it uses. Campaigns, calls and scrape jobs it was used
+        for keep their records (their agent link is cleared)."""
+        def _sync():
+            conn = _get_connection()
+            try:
+                if not conn.execute("SELECT 1 FROM agents WHERE id=?", (agent_id,)).fetchone():
+                    return False
+                conn.execute(
+                    """UPDATE generated_script_drafts SET flow_version_id=NULL
+                       WHERE flow_version_id IN (SELECT id FROM agent_flow_versions WHERE agent_id=?)""",
+                    (agent_id,),
+                )
+                for table in ("agent_memory_events", "agent_memory_items", "agent_memory_collections",
+                              "agent_flow_versions", "client_assignments"):
+                    conn.execute(f"DELETE FROM {table} WHERE agent_id=?", (agent_id,))
+                for table in ("campaigns", "phone_number_routes", "website_scrape_jobs", "generated_script_drafts"):
+                    conn.execute(f"UPDATE {table} SET agent_id=NULL WHERE agent_id=?", (agent_id,))
+                conn.execute("DELETE FROM agents WHERE id=?", (agent_id,))
+                conn.commit()
+                return True
             finally:
                 conn.close()
         return await run_in_executor(_sync)

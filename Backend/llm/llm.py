@@ -496,7 +496,15 @@ async def generate_response(
     """
     Translates legacy Pipecat LLM calls to execute our StateGraph under the hood,
     synchronizing extracted slots back to the legacy state_manager instance.
+
+    Agents built in the dashboard (any industry, or a real-estate agent with its own script or
+    flow) follow their own script and flow instead: see llm/flow_engine.py. Only the built-in
+    Suncity demo agents take the tuned real-estate path below.
     """
+    from llm.flow_engine import generate_flow_response, uses_flow_engine
+    if state_manager is not None and uses_flow_engine(state_manager):
+        return await generate_flow_response(user_text, conversation_history, language, state_manager)
+
     # One LLM call reads the caller's message for everything routing needs (intent, details,
     # common-question id, company question); the node handlers reuse it rather than asking
     # again. Skipped for the call-connected trigger, which goes straight to the greeting.

@@ -41,6 +41,17 @@ CALL_CONNECTED_TRIGGER = (
 )
 
 
+def _spoken(text) -> str:
+    """The reply as the caller hears it: no [happy]/[pause] voice cues (tts/expression.py)."""
+    if isinstance(text, tuple):
+        text = text[0]
+    try:
+        from tts.expression import strip_cues
+        return strip_cues(text or "").strip()
+    except Exception:
+        return str(text or "").strip()
+
+
 class DemoCallEngine:
     """
     Simulates a full outbound call through the real AI pipeline.
@@ -93,14 +104,19 @@ class DemoCallEngine:
         if not os.path.exists(agent_schema_path):
             agent_schema_path = str(Path(__file__).parent / "Updated_Real_Estate_Agent.json")
 
+        from llm.flow_engine import describe_node
+
         state_manager = StateManager(agent_schema_path)
         state_manager.reset_state()
+        state_manager.conversation_data["name"] = lead_name
+        state_manager.conversation_data["lead_name"] = lead_name
         transcripts: list[dict] = []
 
         # ── Phase 3: AI Greeting ────────────────────────────────────────────
+        # generate_response returns (reply, call_should_end).
         await asyncio.sleep(AI_PROCESS_DELAY_S)
         try:
-            greeting = await generate_response(
+            greeting, _ = await generate_response(
                 CALL_CONNECTED_TRIGGER,
                 [],
                 state_manager=state_manager,
@@ -108,12 +124,14 @@ class DemoCallEngine:
             )
         except Exception as e:
             logger.error("[DEMO] Greeting generation failed: %s", e)
-            greeting = "Hello, this is Neha calling. Am I speaking with the right person?"
+            greeting = "Hello, am I speaking with the right person?"
+        greeting = _spoken(greeting)
 
         if greeting:
             transcripts.append({"role": "assistant", "content": greeting})
             await self._emit("call_talking", campaign_id, lead_uid, lead_name,
-                             "Talking", transcripts, client_id, provider_label, snippet=greeting)
+                             "Talking", transcripts, client_id, provider_label, snippet=greeting,
+                             node=describe_node(state_manager))
 
         # ── Phase 4: Conversation Loop ───────────────────────────────────────
         turns = 0
@@ -122,21 +140,21 @@ class DemoCallEngine:
         if greeting:
             conversation_history.append({"role": "assistant", "content": greeting})
 
-        while not state_manager.is_terminal_node() and turns < MAX_TURNS:
+        while turns < MAX_TURNS:
             # Simulate human thinking delay
             await asyncio.sleep(random.uniform(HUMAN_THINK_MIN_S, HUMAN_THINK_MAX_S))
 
             # Generate a realistic human response
             human_text = await self._simulate_human_response(last_ai_text, lead_name)
             transcripts.append({"role": "user", "content": human_text})
-            conversation_history.append({"role": "user", "content": human_text})
             await self._emit("call_talking", campaign_id, lead_uid, lead_name,
-                             "Talking", transcripts, client_id, provider_label, snippet=human_text)
+                             "Talking", transcripts, client_id, provider_label, snippet=human_text,
+                             node=describe_node(state_manager))
 
             # AI processes and responds
             await asyncio.sleep(AI_PROCESS_DELAY_S)
             try:
-                ai_response = await generate_response(
+                ai_response, call_ends = await generate_response(
                     human_text,
                     conversation_history,
                     state_manager=state_manager,
@@ -144,6 +162,8 @@ class DemoCallEngine:
             except Exception as e:
                 logger.error("[DEMO] LLM response failed: %s", e)
                 break
+            conversation_history.append({"role": "user", "content": human_text})
+            ai_response = _spoken(ai_response)
 
             if not ai_response:
                 turns += 1
@@ -152,13 +172,14 @@ class DemoCallEngine:
             transcripts.append({"role": "assistant", "content": ai_response})
             conversation_history.append({"role": "assistant", "content": ai_response})
             await self._emit("call_talking", campaign_id, lead_uid, lead_name,
-                             "Talking", transcripts, client_id, provider_label, snippet=ai_response)
+                             "Talking", transcripts, client_id, provider_label, snippet=ai_response,
+                             node=describe_node(state_manager))
 
             last_ai_text = ai_response
             turns += 1
 
-            # Check for session end flag
-            if getattr(state_manager, "_session_ended", False):
+            # The agent said goodbye: its flow reached an end step, or the caller left.
+            if call_ends or getattr(state_manager, "_session_ended", False):
                 break
 
         # ── Phase 5: Call Complete ──────────────────────────────────────────
@@ -236,6 +257,7 @@ class DemoCallEngine:
         provider: str,
         result: dict | None = None,
         snippet: str = "",
+        node: dict | None = None,
     ) -> None:
         """Broadcast a call event to the WebSocket hub and update DB live state."""
         if self.ws_manager:
@@ -250,6 +272,7 @@ class DemoCallEngine:
                 result=result or {},
                 provider=provider,
                 client_id=client_id,
+                node=node,
             )
 
         if self.db:
@@ -412,27 +435,18 @@ class DemoCallEngine:
         transcripts: list | None = None,
         state_manager=None,
     ) -> dict:
-        data = {}
-        if state_manager and hasattr(state_manager, "conversation_data"):
-            data = state_manager.conversation_data or {}
+        from call_results import build_call_result
 
-        interested = "Yes" if data.get("location") or data.get("intent_value") else "No"
-
-        return {
-            "name": lead.get("name"),
-            "phone": lead.get("phone"),
-            "calledAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "duration": f"{turns * 12}s",
-            "status": status,
-            "interested": interested,
-            "budget": data.get("budget", "—"),
-            "callback": data.get("timeline", "—"),
-            "location": data.get("location", "—"),
-            "transcription": transcripts or [],
-            "provider": provider,
-            "processed": True,
-            "lead_data": data,
-        }
+        result = build_call_result(
+            state_manager,
+            lead_name=lead.get("name"),
+            phone=lead.get("phone"),
+            transcripts=transcripts or [],
+            provider=provider,
+            status=status,
+        )
+        result["duration"] = f"{turns * 12}s"
+        return result
 
     @staticmethod
     def _get_demo_leads() -> list[dict]:

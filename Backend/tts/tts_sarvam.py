@@ -24,6 +24,17 @@ logger = logging.getLogger(__name__)
 
 # ── Configuration & Endpoint ─────────────────────────────────────────────────
 SARVAM_TTS_ENDPOINT = "https://api.sarvam.ai/text-to-speech"
+# One kept-alive connection for every sentence: a fresh HTTPS connection per request cost
+# about 2s, which made each reply take ~3s to start instead of ~1.3s.
+_session = requests.Session()
+
+
+def prewarm() -> None:
+    """Open the HTTPS connection before the first sentence needs it."""
+    try:
+        _session.get("https://api.sarvam.ai/", timeout=4)
+    except requests.RequestException as exc:
+        logger.debug("[SarvamTTS] prewarm failed: %s", exc)
 DEFAULT_MODEL = "bulbul:v3"
 DEFAULT_PACE = float(os.getenv("SARVAM_PACE", "0.95"))   # Calm, unhurried, perfectly audible conversational pace
 SAMPLE_RATE = 24_000
@@ -184,7 +195,7 @@ def generate_speech_stream(
 
     try:
         # Part 1.3: API Integration (REST POST)
-        response = requests.post(
+        response = _session.post(
             SARVAM_TTS_ENDPOINT,
             json=payload,
             headers=headers,

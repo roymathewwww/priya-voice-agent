@@ -4,7 +4,7 @@ import {
 
 /** Marketplace domain ids double as demo agent ids. */
 export const DOMAIN_META = {
-  real_estate_sales: { agent: 'Neha', name: 'Real Estate', Icon: Home },
+  real_estate_sales: { agent: 'Priya', name: 'Real Estate', Icon: Home },
   recruitment: { agent: 'Sarah', name: 'Recruitment', Icon: Briefcase },
   healthcare: { agent: 'Maya', name: 'Healthcare', Icon: Stethoscope },
   finance: { agent: 'Arjun', name: 'Finance', Icon: TrendingUp },

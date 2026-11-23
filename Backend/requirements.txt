@@ -20,7 +20,7 @@ groq==1.5.0
 twilio==9.10.9
 
 # TTS (cloud)
-edge-tts==7.2.8
+edge-tts==7.3.1
 
 # Audio processing (REQUIRED for voice pipeline)
 numpy==2.4.6

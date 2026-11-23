@@ -14,16 +14,33 @@ const DEMO_AGENT_ID = process.env.NEXT_PUBLIC_PUBLIC_DEMO_AGENT_ID || '2cac8068-
 
 export default function TryPriyaPage() {
   const [agent, setAgent] = useState(null);
-  const [loadError, setLoadError] = useState('');
-  const [micError, setMicError] = useState('');
+  const [serverState, setServerState] = useState('waking'); // waking | ready | slow
 
+  // The free backend sleeps when idle and needs up to ~90s to wake. Keep knocking instead of
+  // giving up after one try (phone browsers time out fast), and never lock the button.
   useEffect(() => {
     let cancelled = false;
-    fetch(`${API}/api/agents/${DEMO_AGENT_ID}`)
-      .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
-      .then((data) => { if (!cancelled) setAgent(data); })
-      .catch(() => { if (!cancelled) setLoadError('The voice server is not reachable right now. Please try again in a minute.'); });
-    return () => { cancelled = true; };
+    let timer;
+    const startedAt = Date.now();
+    const load = async () => {
+      const ctrl = new AbortController();
+      const abort = setTimeout(() => ctrl.abort(), 25000);
+      try {
+        const res = await fetch(`${API}/api/agents/${DEMO_AGENT_ID}`, { signal: ctrl.signal, cache: 'no-store' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        if (!cancelled) { setAgent(data); setServerState('ready'); }
+        return;
+      } catch {
+        if (cancelled) return;
+        if (Date.now() - startedAt > 100000) setServerState('slow');
+        timer = setTimeout(load, 4000);
+      } finally {
+        clearTimeout(abort);
+      }
+    };
+    load();
+    return () => { cancelled = true; clearTimeout(timer); };
   }, []);
 
   const options = {
@@ -31,24 +48,21 @@ export default function TryPriyaPage() {
     voice: agent?.voice,
     sttProvider: agent?.stt_provider,
   };
-  const { connect, disconnect, isConnected, statusText, transcripts } = useVoiceSocket(DEMO_AGENT_ID, '', options);
+  const { connect, disconnect, isConnected, isConnecting, statusText, errorText, transcripts } = useVoiceSocket(DEMO_AGENT_ID, '', options);
 
-  const toggleCall = async () => {
-    setMicError('');
-    if (isConnected) {
+  const toggleCall = () => {
+    if (isConnected || isConnecting) {
       disconnect();
       return;
     }
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setMicError('This browser cannot use the microphone here. Open the link in Chrome, Edge or Safari over https.');
-      return;
-    }
-    try {
-      await connect(true, 'Guest', false, options);
-    } catch {
-      setMicError('Microphone access was blocked. Allow the microphone for this site and try again.');
-    }
+    // Called straight from the tap (no await before it) so phones allow the mic and audio.
+    connect(true, 'Guest', false, options);
   };
+
+  const live = isConnected || isConnecting;
+  const notice = errorText
+    || (serverState === 'slow' && !live ? 'The voice server is taking longer than usual to start. You can still tap Start talking; it will keep trying.' : '')
+    || (serverState === 'waking' && !live ? 'Waking up the voice server (free hosting sleeps when idle). This can take up to a minute; you can tap Start talking now.' : '');
 
   return (
     <main style={{ minHeight: '100vh', background: 'var(--paper-50)', padding: '32px 16px' }}>
@@ -62,7 +76,7 @@ export default function TryPriyaPage() {
         </header>
 
         <section className="cc-panel p-4 text-center d-flex flex-column align-items-center gap-3">
-          <VoiceOrb live={isConnected} icon={<Mic size={30} strokeWidth={1.5} />} />
+          <VoiceOrb live={live} icon={<Mic size={30} strokeWidth={1.5} />} />
           <div>
             <h1 className="cc-page-title mb-1" style={{ fontSize: 28 }}>Talk to Priya</h1>
             <p className="cc-muted mb-0" style={{ fontSize: 14.5, maxWidth: 460 }}>
@@ -71,19 +85,18 @@ export default function TryPriyaPage() {
           </div>
 
           <div className="d-flex align-items-center gap-2 cc-muted" style={{ fontSize: 13 }} aria-live="polite">
-            <StatusDot tone={isConnected ? 'live' : 'idle'} pulse={isConnected} />
-            {isConnected ? (statusText || 'Connected') : 'Ready when you are'}
+            <StatusDot tone={live ? 'live' : 'idle'} pulse={live} />
+            {live ? (statusText || 'Connected') : (serverState === 'ready' ? 'Ready when you are' : 'Getting Priya ready...')}
           </div>
 
           <Button
             size="lg"
-            variant={isConnected ? 'secondary' : 'primary'}
-            icon={isConnected ? <PhoneOff size={16} /> : <PhoneCall size={16} />}
+            variant={live ? 'secondary' : 'primary'}
+            icon={live ? <PhoneOff size={16} /> : <PhoneCall size={16} />}
             onClick={toggleCall}
-            disabled={Boolean(loadError) && !isConnected}
             style={{ minWidth: 220 }}
           >
-            {isConnected ? 'End call' : 'Start talking'}
+            {isConnected ? 'End call' : isConnecting ? 'Cancel' : 'Start talking'}
           </Button>
 
           <div className="d-flex align-items-center gap-2 cc-faint" style={{ fontSize: 12.5 }}>
@@ -91,7 +104,7 @@ export default function TryPriyaPage() {
           </div>
         </section>
 
-        {(loadError || micError) && <Callout tone="warn">{loadError || micError}</Callout>}
+        {notice && <Callout tone={errorText ? 'warn' : 'info'}>{notice}</Callout>}
 
         <section className="cc-panel p-4">
           <div className="cc-strong mb-3">Conversation</div>

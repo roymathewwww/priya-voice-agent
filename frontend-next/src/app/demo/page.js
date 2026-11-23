@@ -12,7 +12,7 @@ import {
 import { getProviderLabel } from '@/lib/providerDisplay';
 
 const DOMAIN_METADATA = {
-  'real_estate_sales': { agent: 'Neha', name: 'Real Estate',  icon: <Home      size={36} strokeWidth={1.5} /> },
+  'real_estate_sales': { agent: 'Priya', name: 'Real Estate',  icon: <Home      size={36} strokeWidth={1.5} /> },
   'recruitment':       { agent: 'Sarah', name: 'Recruitment', icon: <Briefcase size={36} strokeWidth={1.5} /> },
   'healthcare':        { agent: 'Maya',  name: 'Healthcare',  icon: <Stethoscope size={36} strokeWidth={1.5} /> },
   'finance':           { agent: 'Arjun', name: 'Finance',     icon: <TrendingUp size={36} strokeWidth={1.5} /> },
@@ -166,21 +166,29 @@ function DemoCampaignContent() {
   const queryAgentId = searchParams ? searchParams.get('agentId') : null;
 
   const [agents, setAgents] = useState([]);
+  const [domains, setDomains] = useState([]);
   const [selectedAgentId, setSelectedAgentId] = useState(queryAgentId || '');
   const [loadingAgents, setLoadingAgents] = useState(true);
 
   const API = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+  const userEmail = user?.email;
 
   useEffect(() => {
+    // A client sees their own agents (and the industry demos), never other accounts' agents.
     const fetchAgents = async () => {
       try {
-        const res = await fetch(`${API}/api/agents`);
-        if (res.ok) {
-          const data = await res.json();
-          setAgents(Array.isArray(data) ? data : []);
-          if (!queryAgentId && data && data.length > 0) {
-            setSelectedAgentId(data[0].id || data[0].agent_id);
-          }
+        const own = currentRole === 'client' && userEmail ? `?user_email=${encodeURIComponent(userEmail)}` : '';
+        const [agentsRes, domainsRes] = await Promise.all([
+          fetch(`${API}/api/agents${own}`),
+          fetch(`${API}/api/registry/domains`),
+        ]);
+        const data = agentsRes.ok ? await agentsRes.json() : [];
+        const registry = domainsRes.ok ? await domainsRes.json() : [];
+        setAgents(Array.isArray(data) ? data : []);
+        setDomains(Array.isArray(registry) ? registry : []);
+        if (!queryAgentId) {
+          const first = (Array.isArray(data) && data[0]?.id) || (Array.isArray(registry) && registry[0]?.id);
+          if (first) setSelectedAgentId(first);
         }
       } catch (err) {
         console.error('Failed to fetch agents in demo', err);
@@ -188,8 +196,8 @@ function DemoCampaignContent() {
         setLoadingAgents(false);
       }
     };
-    fetchAgents();
-  }, [queryAgentId, API]);
+    if (currentRole) fetchAgents();
+  }, [queryAgentId, API, currentRole, userEmail]);
 
   const profile = useMemo(() => {
     return currentRole === 'client' && user?.agentId
@@ -216,7 +224,9 @@ function DemoCampaignContent() {
     sttProvider: activeAgent?.stt_provider,
   }), [activeAgent?.tts_provider, activeAgent?.voice, activeAgent?.stt_provider]);
 
-  const { connect, disconnect, isConnected, statusText, transcripts, events, clearTranscripts } = useVoiceSocket(resolvedAgentId, activeClient, agentOptions);
+  const {
+    connect, disconnect, isConnected, statusText, transcripts, events, clearTranscripts, currentNode, callResult,
+  } = useVoiceSocket(resolvedAgentId, user?.clientId || activeClient, agentOptions);
 
   const toggleCall = () => {
     if (isConnected) disconnect();
@@ -227,49 +237,45 @@ function DemoCampaignContent() {
 
   const renderResultCard = (result) => {
     if (!result) return null;
-    const skipKeys = ['transcription', 'duration', 'interested', 'campaign_id', 'lead_id', 'lead_name', 'id', 'created_at', 'client_id', 'provider'];
-    const dynamicFields = Object.keys(result).filter(
-      key => !skipKeys.includes(key) && result[key] !== null && result[key] !== undefined && result[key] !== ''
-    );
     const formatKeyLabel = key => key.replace(/_/g, ' ').split(' ').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
+    const details = Object.entries(result.lead_data || {}).filter(([key]) => !['user_name'].includes(key));
+    const rows = [
+      ...details,
+      ...(result.callback && result.callback !== '—' && !details.some(([k]) => k === 'callback') ? [['callback', result.callback]] : []),
+      ...(result.last_node?.name ? [['last_step', result.last_node.name]] : []),
+    ];
 
     return (
       <div style={{ background: '#141414', border: '1px solid #262626', borderRadius: '12px', marginTop: '16px', overflow: 'hidden' }}>
-        {/* Header */}
         <div style={{ background: '#0A0A0A', borderBottom: '1px solid #262626', padding: '12px 20px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
           <span style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', fontWeight: 500, color: '#FFFFFF' }}>
             <ClipboardList size={14} strokeWidth={1.5} /> Lead Summary ({domainName})
           </span>
-          <span style={{ fontSize: '11px', color: '#6B6B6B' }}>Extracted from conversation</span>
+          <span style={{ fontSize: '11px', color: '#6B6B6B' }}>Collected during the call</span>
         </div>
         <div style={{ padding: '16px 20px' }}>
           <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
-            <thead>
-              <tr>
-                <th style={{ textAlign: 'left', padding: '8px 12px', color: '#6B6B6B', fontWeight: 500, fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.07em', borderBottom: '1px solid #262626', background: '#0A0A0A' }}>Field</th>
-                <th style={{ textAlign: 'left', padding: '8px 12px', color: '#6B6B6B', fontWeight: 500, fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.07em', borderBottom: '1px solid #262626', background: '#0A0A0A' }}>Extracted Value</th>
-              </tr>
-            </thead>
             <tbody>
               <tr style={{ borderBottom: '1px solid #262626' }}>
                 <td style={{ padding: '10px 12px', color: '#A3A3A3', fontWeight: 500 }}>Interested</td>
                 <td style={{ padding: '10px 12px', fontWeight: 600 }}>
-                  {result.interested === 'Yes' || result.interested === true || String(result.interested).toLowerCase() === 'yes' ? (
-                    <span style={{ color: '#4ADE80' }}>✓ Yes</span>
-                  ) : (
-                    <span style={{ color: '#F87171' }}>{String(result.interested || 'No')}</span>
-                  )}
+                  {String(result.interested).toLowerCase() === 'yes'
+                    ? <span style={{ color: '#4ADE80' }}>✓ Yes</span>
+                    : <span style={{ color: '#F87171' }}>{String(result.interested || 'No')}</span>}
                 </td>
               </tr>
-              {dynamicFields.map(key => (
+              {rows.map(([key, value]) => (
                 <tr key={key} style={{ borderBottom: '1px solid #262626' }}>
                   <td style={{ padding: '10px 12px', color: '#A3A3A3', fontWeight: 500 }}>{formatKeyLabel(key)}</td>
-                  <td style={{ padding: '10px 12px', color: '#FFFFFF' }}>{String(result[key])}</td>
+                  <td style={{ padding: '10px 12px', color: '#FFFFFF' }}>{String(value)}</td>
                 </tr>
               ))}
+              {rows.length === 0 && (
+                <tr><td colSpan={2} style={{ padding: '10px 12px', color: '#6B6B6B' }}>Nothing was collected on this call.</td></tr>
+              )}
               <tr>
                 <td style={{ padding: '10px 12px', color: '#6B6B6B', background: '#0A0A0A' }}>Conversation stats</td>
-                <td style={{ padding: '10px 12px', color: '#6B6B6B', background: '#0A0A0A' }}>{(result.transcription || []).length} turns · {result.duration || '—'}</td>
+                <td style={{ padding: '10px 12px', color: '#6B6B6B', background: '#0A0A0A' }}>{(result.transcription || []).length} turns · {result.duration ? `${result.duration}s` : '—'}</td>
               </tr>
             </tbody>
           </table>
@@ -297,7 +303,7 @@ function DemoCampaignContent() {
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-          {agents.length > 0 && (
+          {(agents.length > 0 || domains.length > 0) && (
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
               <label style={{ fontSize: '12px', fontWeight: 500, color: '#6B6B6B', textTransform: 'uppercase', letterSpacing: '0.06em', whiteSpace: 'nowrap' }}>
                 Agent:
@@ -320,11 +326,22 @@ function DemoCampaignContent() {
                 onChange={e => setSelectedAgentId(e.target.value)}
                 disabled={isConnected}
               >
-                {agents.map(agent => (
-                  <option key={agent.id || agent.agent_id} value={agent.id || agent.agent_id}>
-                    {getAgentOptionLabel(agent)}
-                  </option>
-                ))}
+                {agents.length > 0 && (
+                  <optgroup label={currentRole === 'client' ? 'My agents' : 'Agents'}>
+                    {agents.map(agent => (
+                      <option key={agent.id || agent.agent_id} value={agent.id || agent.agent_id}>
+                        {getAgentOptionLabel(agent)}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {domains.length > 0 && (
+                  <optgroup label="Industry demos">
+                    {domains.map(domain => (
+                      <option key={domain.id} value={domain.id}>{domain.demo_agent_name} · {domain.name} demo</option>
+                    ))}
+                  </optgroup>
+                )}
               </select>
             </div>
           )}
@@ -380,6 +397,12 @@ function DemoCampaignContent() {
                 {isConnected && <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#FFFFFF', animation: 'pulse 1.5s infinite' }} />}
                 {statusText || 'Idle'}
               </div>
+              {currentNode && (
+                <div style={{ fontSize: '12px', color: '#A3A3A3', marginTop: '-28px', marginBottom: '28px', textAlign: 'center' }}>
+                  Current step: <strong style={{ color: '#FFFFFF' }}>{currentNode.name}</strong>
+                  {currentNode.position && currentNode.total ? ` (${currentNode.position} of ${currentNode.total})` : ''}
+                </div>
+              )}
 
               {/* Call button */}
               <button
@@ -539,7 +562,7 @@ function DemoCampaignContent() {
             </div>
           </div>
 
-          {latestEvent?.type === 'call_completed' && renderResultCard(latestEvent.result)}
+          {callResult && renderResultCard(callResult)}
         </div>
       </div>
     </DashboardLayout>

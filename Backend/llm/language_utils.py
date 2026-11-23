@@ -526,7 +526,7 @@ def get_language_instruction(language: str) -> str:
             "Respond in conversational, respectful Marathi. Keep it natural, polished, and easy to follow."
         ),
         "hinglish": (
-            "Respond in natural Indian Hinglish. Mirror the user's style, keep real-estate terms in English when that sounds natural, and avoid stiff translations."
+            "Respond in natural Indian Hinglish. Mirror the user's style, keep names, prices and technical terms in English when that sounds natural, and avoid stiff translations."
         ),
     }
     return instructions[normalized]

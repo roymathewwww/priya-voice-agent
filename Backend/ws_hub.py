@@ -130,6 +130,8 @@ class WebSocketManager:
         result: dict | None = None,
         provider: str = "",
         client_id: str = "global",
+        agent_id: str = "",
+        node: dict | None = None,
     ) -> None:
         """
         Structured helper — builds a typed event and broadcasts it.
@@ -141,6 +143,9 @@ class WebSocketManager:
           call_completed — call ended, result attached
           call_error     — something went wrong
           demo_started   — demo mode initiated
+
+        `node` is the flow node the agent is at ({id, name, type, ...}), so dashboards can
+        show which step of the conversation flow is active.
         """
         message = {
             "type": event_type,
@@ -152,6 +157,8 @@ class WebSocketManager:
             "transcripts": transcripts or [],
             "result": result or {},
             "provider": provider,
+            "agentId": agent_id,
+            "currentNode": node,
         }
         # Always broadcast globally for admin + to specific client
         await self.broadcast_all(message)
