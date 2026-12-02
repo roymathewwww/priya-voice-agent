@@ -168,7 +168,7 @@ function AgentCard({ agent, isAdmin, canManage, onFlow, onScript, onQa, onEdit, 
         {FLOW_VISUALIZATION_ENABLED && (
           <Button variant="secondary" size="sm" icon={<GitBranch size={13} />} onClick={onFlow}>Flow</Button>
         )}
-        {SCRAPE_GENERATE_SCRIPT_ENABLED && isAdmin && (
+        {SCRAPE_GENERATE_SCRIPT_ENABLED && (
           <Button variant="secondary" size="sm" icon={<Wand2 size={13} />} onClick={onScript}>Script</Button>
         )}
         {canManage && (

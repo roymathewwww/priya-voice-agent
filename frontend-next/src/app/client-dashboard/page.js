@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
-  ArrowRight, BarChart3, Bot, ChevronLeft, ChevronRight, GitBranch, Globe, LayoutGrid, Pencil, Phone, PhoneCall, Play, Plus,
+  ArrowRight, BarChart3, Bot, Building2, Check, ExternalLink, History, ScanSearch, Wand2, ChevronLeft, ChevronRight, GitBranch, Globe, LayoutGrid, Pencil, Phone, PhoneCall, Play, Plus,
   Radio, RefreshCw, Rocket, Sparkles, Trash2, Upload, X,
 } from 'lucide-react';
 import DashboardLayout from '@/components/DashboardLayout';
@@ -12,17 +12,26 @@ import AgentFormModal from '@/components/AgentFormModal';
 import FlowPreviewModal from '@/components/FlowPreviewModal';
 import RequestAgentModal from '@/components/RequestAgentModal';
 import TestCallModal from '@/components/TestCallModal';
+import GenerateSummaryModal from '@/components/GenerateSummaryModal';
+import { cx } from '@/lib/cx';
 import { useAuth, clientProfile } from '@/context/AuthContext';
 import { getProviderLabel, getProviderShortLabel } from '@/lib/providerDisplay';
 import { domainIcon } from '@/lib/domains';
-import { AGENT_TYPE_ICONS, AGENT_TYPE_TEMPLATES } from '@/lib/agentTemplates';
+import { AGENT_TYPE_ICONS, AGENT_TYPE_TEMPLATES, DEFAULT_AGENT_TYPE } from '@/lib/agentTemplates';
 import {
   Badge, Button, ButtonLink, Callout, CountUp, EmptyState, Field, IconButton, Modal, OptionCard, OptionGroup,
-  PageHeader, Panel, SegmentedControl, Skeleton, SkeletonRows, EASE_OUT, useConfirm, useToast,
+  PageHeader, Panel, Progress, ScoreRing, SegmentedControl, Skeleton, SkeletonRows, EASE_OUT, useConfirm, useToast,
 } from '@/components/ui';
 
 const API = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 const CLIENT_WS_SCOPED_EVENTS_ENABLED = process.env.NEXT_PUBLIC_WS_SCOPED_EVENTS_ENABLED === 'true';
+const FLOW_VISUALIZATION_ENABLED = process.env.NEXT_PUBLIC_FLOW_VISUALIZATION_ENABLED === 'true';
+const SCRAPE_GENERATE_SCRIPT_ENABLED = process.env.NEXT_PUBLIC_SCRAPE_GENERATE_SCRIPT_ENABLED === 'true';
+const SCRAPE_WORKER_V1_ENABLED = process.env.NEXT_PUBLIC_SCRAPE_WORKER_V1_ENABLED === 'true';
+const SCRAPE_POLL_INTERVAL_MS = 1500;
+const SCRAPE_POLL_ATTEMPTS = 30;
+const SCRAPE_REUSE_FINAL_STATUSES = ['completed', 'draft_ready'];
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function campaignSlug(name) {
   const slug = String(name || '')
@@ -120,6 +129,289 @@ function liveEventLabel(eventType) {
     .replace(/\b\w/g, (char) => char.toUpperCase()) || 'Update';
 }
 
+/* ─────────────────────────────────────────────────────────────
+   Generate script from website — helpers
+   ───────────────────────────────────────────────────────────── */
+function draftQuality(draft) {
+  return draft?.knowledge?.quality || null;
+}
+
+function sourceEvidenceFromKnowledge(knowledge) {
+  const values = [];
+  const add = (items) => {
+    (items || []).forEach((item) => {
+      if (typeof item === 'string') values.push(item);
+    });
+  };
+  if (knowledge?.source_url) values.push(knowledge.source_url);
+  add(knowledge?.company?.evidence);
+  (knowledge?.products_or_services || []).forEach((item) => add(item.evidence));
+  (knowledge?.value_propositions || []).forEach((item) => add(item.evidence));
+  (knowledge?.faqs || []).forEach((item) => add(item.evidence));
+  (knowledge?.pages_crawled || []).forEach((page) => {
+    if (page?.url) values.push(page.url);
+  });
+  return [...new Set(values.filter(Boolean))].slice(0, 6);
+}
+
+function guidanceSummary(knowledge) {
+  const questions = (knowledge?.qualification_questions || []).filter(Boolean).slice(0, 4);
+  const objections = (knowledge?.objections || [])
+    .filter((item) => item?.intent || item?.guidance)
+    .slice(0, 4);
+  const faqs = (knowledge?.faqs || [])
+    .filter((item) => item?.question)
+    .slice(0, 4);
+  return {
+    questions,
+    objections,
+    faqs,
+    hasItems: Boolean(questions.length || objections.length || faqs.length),
+  };
+}
+
+const SCRAPE_STEPS = ['Create job', 'Crawl website', 'Draft script', 'Ready'];
+
+/** Maps the free-text scrape status onto the four visible steps. */
+function scrapeStepIndex(status, hasDraft) {
+  if (hasDraft) return SCRAPE_STEPS.length;
+  const value = String(status || '').toLowerCase();
+  if (value.includes('draft ready')) return SCRAPE_STEPS.length;
+  if (value.includes('creating draft')) return 2;
+  if (value.includes('dispatching') || value.startsWith('scrape ')) return 1;
+  return value ? 0 : -1;
+}
+
+function SummarySection({ title, wide = false, children }) {
+  return (
+    <div className={wide ? 'col-12' : 'col-md-6'}>
+      <div className="cc-tile h-100" style={{ background: 'var(--color-white)' }}>
+        <div className="cc-tile__label mb-2">{title}</div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/* Website draft summary (inside the Generate Script modal) */
+function DraftSummary({ draft, fallbackUrl }) {
+  const k = draft.knowledge;
+  const quality = draftQuality(draft);
+  const companyName = k.company?.name || k.domain || 'Unknown Company';
+  const domain = k.domain || '';
+  const industry = String(k.industry || 'unknown').replaceAll('_', ' ');
+  const services = k.products_or_services || [];
+  const valueProps = k.value_propositions || [];
+  const faqs = k.faqs || [];
+  const objections = k.objections || [];
+  const qualQuestions = k.qualification_questions || [];
+  const pagesCrawled = k.pages_crawled || [];
+  const primaryPages = k.content_inventory?.primary_pages || [];
+  const sourceUrl = k.source_url || fallbackUrl;
+  const evidence = sourceEvidenceFromKnowledge(k);
+  const guidance = guidanceSummary(k);
+
+  return (
+    <>
+      <div className="cc-panel p-4 mb-3">
+        <div className="d-flex flex-wrap justify-content-between align-items-start gap-4">
+          <div style={{ minWidth: 0, flex: '1 1 320px' }}>
+            <div className="d-flex align-items-center gap-3">
+              <span className="cc-avatar cc-avatar--lg cc-avatar--square"><Building2 size={20} /></span>
+              <div style={{ minWidth: 0 }}>
+                <div className="cc-truncate" style={{ fontSize: 19, fontWeight: 600, letterSpacing: '-0.02em' }}>{companyName}</div>
+                <div className="cc-mono cc-muted cc-truncate" style={{ fontSize: 12 }}>{domain || sourceUrl}</div>
+              </div>
+            </div>
+            <div className="d-flex flex-wrap gap-2 mt-3">
+              <Badge tone="paper">{industry}</Badge>
+              {k.content_inventory?.has_services && <Badge tone="live"><Check size={11} /> Services listed</Badge>}
+              {k.content_inventory?.has_faq && <Badge tone="live"><Check size={11} /> FAQs found</Badge>}
+              {k.content_inventory?.has_contact && <Badge tone="live"><Check size={11} /> Contact page</Badge>}
+              {sourceUrl && (
+                <a href={sourceUrl} target="_blank" rel="noreferrer" className="cc-badge cc-badge--outline text-decoration-none">
+                  Visit site <ExternalLink size={11} />
+                </a>
+              )}
+            </div>
+          </div>
+          {quality && (
+            <div className="text-center flex-shrink-0">
+              <ScoreRing value={quality.score} size={104} stroke={8} />
+              <div className="cc-label mt-2">{quality.level} readiness</div>
+            </div>
+          )}
+        </div>
+        <div className="row g-2 mt-3">
+          {[
+            ['Draft ID', `${(draft.id || '').substring(0, 8)}…`],
+            ['Pages crawled', pagesCrawled.length],
+            ['Flow nodes', draft.draft?.nodes?.length || 0],
+            ['Mode', draft.draft?.runtime_mode || 'shadow'],
+          ].map(([label, value]) => (
+            <div key={label} className="col-6 col-md-3">
+              <div className="cc-tile">
+                <div className="cc-tile__label">{label}</div>
+                <div className="cc-tile__value" style={{ fontSize: 15, textTransform: label === 'Mode' ? 'capitalize' : undefined }}>{value}</div>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div className="row g-3 mb-3">
+        {services.length > 0 && (
+          <SummarySection title="Products & services">
+            <div className="d-flex flex-wrap gap-1">
+              {services.slice(0, 8).map((item, i) => <span key={i} className="cc-chip"><span>{item.name}</span></span>)}
+            </div>
+          </SummarySection>
+        )}
+
+        {valueProps.length > 0 && (
+          <SummarySection title="Value propositions">
+            <ul className="list-unstyled mb-0 d-flex flex-column gap-2">
+              {valueProps.slice(0, 4).map((vp, i) => (
+                <li key={i} className="d-flex gap-2" style={{ fontSize: 13.5, lineHeight: 1.5 }}>
+                  <Check size={14} className="flex-shrink-0" style={{ color: 'var(--live-600)', marginTop: 3 }} />
+                  <span>{vp.text}</span>
+                </li>
+              ))}
+            </ul>
+          </SummarySection>
+        )}
+
+        {qualQuestions.length > 0 && (
+          <SummarySection title="Qualification questions">
+            <ol className="mb-0 ps-3 d-flex flex-column gap-1" style={{ fontSize: 13.5, lineHeight: 1.5 }}>
+              {qualQuestions.map((q, i) => <li key={i}>{q}</li>)}
+            </ol>
+          </SummarySection>
+        )}
+
+        {faqs.length > 0 && (
+          <SummarySection title="FAQs detected">
+            <div className="cc-kv">
+              {faqs.slice(0, 5).map((faq, i) => (
+                <div key={i} className="cc-kv__row d-block">
+                  <div className="fw-semibold" style={{ fontSize: 13.5 }}>{faq.question}</div>
+                  {faq.answer && <div className="cc-muted mt-1" style={{ fontSize: 12.5, lineHeight: 1.5 }}>{faq.answer}</div>}
+                </div>
+              ))}
+            </div>
+          </SummarySection>
+        )}
+
+        {objections.length > 0 && (
+          <SummarySection title="Objection handling">
+            <div className="d-flex flex-column gap-2">
+              {objections.map((obj, i) => (
+                <div key={i} className="cc-tile" style={{ padding: '10px 12px' }}>
+                  <div className="cc-label" style={{ color: 'var(--ink-800)' }}>{String(obj.intent || '').replaceAll('_', ' ')}</div>
+                  {obj.guidance && <div className="cc-muted mt-1" style={{ fontSize: 12.5, lineHeight: 1.5 }}>{obj.guidance}</div>}
+                </div>
+              ))}
+            </div>
+          </SummarySection>
+        )}
+
+        {(primaryPages.length > 0 || pagesCrawled.length > 0) && (
+          <SummarySection title="Pages crawled">
+            <div className="d-flex flex-wrap gap-2">
+              {(primaryPages.length > 0 ? primaryPages : pagesCrawled).slice(0, 10).map((page, i) => {
+                const pt = (page.page_type || 'general').toLowerCase();
+                return (
+                  <a key={i} href={page.url} target="_blank" rel="noreferrer" className="cc-chip text-decoration-none" title={page.title || page.url}>
+                    <span className="cc-dot cc-dot--ink" style={{ width: 6, height: 6 }} />
+                    <span style={{ textTransform: 'capitalize' }}>{pt}</span>
+                  </a>
+                );
+              })}
+            </div>
+            {k.content_inventory?.noise_filtered && <div className="mt-2"><Badge tone="live"><Check size={11} /> Noise filtered</Badge></div>}
+          </SummarySection>
+        )}
+
+        {quality?.checks?.length > 0 && (
+          <SummarySection title="Readiness checks" wide>
+            <div className="row g-2">
+              {quality.checks.map((check, i) => (
+                <div key={i} className="col-md-4 col-6">
+                  <div className="d-flex align-items-start gap-2" style={{ fontSize: 12.5, color: check.passed ? 'var(--ink-800)' : 'var(--ink-400)' }}>
+                    <span
+                      className="d-inline-grid flex-shrink-0"
+                      style={{
+                        placeItems: 'center', width: 16, height: 16, marginTop: 2, borderRadius: '50%',
+                        background: check.passed ? 'var(--live-500)' : 'transparent',
+                        border: check.passed ? 0 : '1px solid var(--line-strong)', color: '#fff',
+                      }}
+                    >
+                      {check.passed && <Check size={10} strokeWidth={3} />}
+                    </span>
+                    <span>{check.message}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+            {quality.warnings?.length > 0 && (
+              <Callout tone="warn" title="Review warnings" className="mt-3">
+                <ul className="mb-0 ps-3">
+                  {quality.warnings.slice(0, 4).map((w, i) => <li key={i}>{w}</li>)}
+                </ul>
+              </Callout>
+            )}
+          </SummarySection>
+        )}
+
+        {evidence.length > 0 && (
+          <SummarySection title="Source evidence" wide>
+            <div className="d-flex flex-column gap-1">
+              {evidence.map((url) => (
+                <a key={url} href={url} target="_blank" rel="noreferrer" className="cc-truncate d-inline-flex align-items-center gap-2" style={{ fontSize: 12.5, textDecoration: 'underline', color: 'var(--ink-700)' }}>
+                  <ExternalLink size={11} className="flex-shrink-0" /> {url}
+                </a>
+              ))}
+            </div>
+          </SummarySection>
+        )}
+      </div>
+
+      {guidance.hasItems && (
+        <div className="cc-tile mb-3" style={{ background: 'var(--color-white)' }}>
+          <div className="cc-tile__label mb-2">Conversation guidance</div>
+          <div className="row g-3" style={{ fontSize: 12.5, lineHeight: 1.55 }}>
+            {guidance.questions.length > 0 && (
+              <div className="col-md-4">
+                <div className="fw-semibold mb-1">Qualification</div>
+                <ul className="mb-0 ps-3 cc-muted">{guidance.questions.map((q, i) => <li key={i}>{q}</li>)}</ul>
+              </div>
+            )}
+            {guidance.objections.length > 0 && (
+              <div className="col-md-4">
+                <div className="fw-semibold mb-1">Objections</div>
+                <ul className="mb-0 ps-3 cc-muted">
+                  {guidance.objections.map((item, i) => (
+                    <li key={i}>
+                      <span className="text-capitalize cc-strong">{String(item.intent || 'objection').replaceAll('_', ' ')}</span>
+                      {item.guidance ? `: ${item.guidance}` : ''}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {guidance.faqs.length > 0 && (
+              <div className="col-md-4">
+                <div className="fw-semibold mb-1">FAQs</div>
+                <ul className="mb-0 ps-3 cc-muted">{guidance.faqs.map((item, i) => <li key={i}>{item.question}</li>)}</ul>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
 export default function ClientDashboard() {
   const { activeClient, currentRole, user, clientAssignment, refreshClientAssignment } = useAuth();
   const toast = useToast();
@@ -153,11 +445,34 @@ export default function ClientDashboard() {
   const [flowPreview, setFlowPreview] = useState(null);
   const [flowLoading, setFlowLoading] = useState(false);
   const [flowError, setFlowError] = useState('');
+  const [flowReadOnly, setFlowReadOnly] = useState(false);
+
+  // Generate script from website
+  const [scrapeAgent, setScrapeAgent] = useState(null);
+  const [scrapeUrl, setScrapeUrl] = useState('');
+  const [scrapeJob, setScrapeJob] = useState(null);
+  const [scrapeDraft, setScrapeDraft] = useState(null);
+  const [summaryModalDraft, setSummaryModalDraft] = useState(null);
+  const [scrapeDraftHistory, setScrapeDraftHistory] = useState([]);
+  const [scrapeHistoryLoading, setScrapeHistoryLoading] = useState(false);
+  const [scrapeStatus, setScrapeStatus] = useState('');
+  const [scrapeError, setScrapeError] = useState('');
+  const [scrapeLoading, setScrapeLoading] = useState(false);
+  const [scrapeApplyLoading, setScrapeApplyLoading] = useState(false);
+  const [scrapePreflightLoading, setScrapePreflightLoading] = useState(false);
+  const [scrapeApplyMessage, setScrapeApplyMessage] = useState('');
+  const scrapeStep = scrapeStepIndex(scrapeStatus, Boolean(scrapeDraft));
+
+  const buildTenantHeaders = (json = false) => ({
+    ...(json ? { 'Content-Type': 'application/json' } : {}),
+    ...tenantHeaders,
+  });
 
   const openFlow = async (agent) => {
     setFlowAgent(agent);
     setFlowPreview(null);
     setFlowError('');
+    setFlowReadOnly(false);
     setFlowLoading(true);
     try {
       const res = await fetch(`${API}/api/agents/${agent.id}/flow-preview`, { headers: tenantHeaders });
@@ -205,6 +520,243 @@ export default function ClientDashboard() {
       refreshClientAssignment?.();
     } catch (err) {
       toast.error('Delete failed', err.message);
+    }
+  };
+
+  /* ── Generate script from website: handlers ── */
+  const selectedScrapeClientId = (agent = scrapeAgent) => (
+    user?.clientId || agent?.client_id || (user?.role === 'admin' ? activeClient : null)
+  );
+
+  const loadScrapeDraftHistory = async (agent) => {
+    if (!agent?.id || !SCRAPE_GENERATE_SCRIPT_ENABLED) return;
+    setScrapeHistoryLoading(true);
+    try {
+      const params = new URLSearchParams({ agentId: agent.id });
+      const scrapeClientId = selectedScrapeClientId(agent);
+      if (scrapeClientId) {
+        params.set('clientId', scrapeClientId);
+      }
+      const res = await fetch(`${API}/api/intelligence/script-drafts?${params.toString()}`, {
+        headers: buildTenantHeaders(),
+      });
+      if (!res.ok) return;
+      const body = await res.json();
+      setScrapeDraftHistory(Array.isArray(body.items) ? body.items : []);
+    } catch (err) {
+      console.error('Failed to load generated drafts', err);
+    } finally {
+      setScrapeHistoryLoading(false);
+    }
+  };
+
+  const openScrapeModal = (agent) => {
+    setScrapeAgent(agent);
+    setScrapeUrl('');
+    setScrapeJob(null);
+    setScrapeDraft(null);
+    setSummaryModalDraft(null);
+    setScrapeDraftHistory([]);
+    setScrapeHistoryLoading(false);
+    setScrapeStatus('');
+    setScrapeError('');
+    setScrapeApplyMessage('');
+    setScrapeApplyLoading(false);
+    setScrapePreflightLoading(false);
+    setScrapeLoading(false);
+    loadScrapeDraftHistory(agent);
+  };
+
+  const closeScrapeModal = () => {
+    if (scrapeLoading) return;
+    setScrapeAgent(null);
+    setScrapeUrl('');
+    setScrapeJob(null);
+    setScrapeDraft(null);
+    setSummaryModalDraft(null);
+    setScrapeDraftHistory([]);
+    setScrapeHistoryLoading(false);
+    setScrapeStatus('');
+    setScrapeError('');
+    setScrapeApplyMessage('');
+    setScrapeApplyLoading(false);
+    setScrapePreflightLoading(false);
+  };
+
+  const parseApiError = async (res, fallback) => {
+    const body = await res.json().catch(() => ({}));
+    return body.detail || fallback;
+  };
+
+  const pollScrapeJob = async (jobId) => {
+    let latest = null;
+    for (let attempt = 0; attempt < SCRAPE_POLL_ATTEMPTS; attempt += 1) {
+      await wait(SCRAPE_POLL_INTERVAL_MS);
+      const res = await fetch(`${API}/api/intelligence/scrape-jobs/${jobId}`, {
+        headers: buildTenantHeaders(),
+      });
+      if (!res.ok) break;
+      latest = await res.json();
+      setScrapeJob(latest);
+      setScrapeStatus(`Scrape ${latest.status || 'queued'}`);
+      if (['completed', 'failed', 'draft_ready', 'cancelled'].includes(latest.status)) break;
+    }
+    return latest;
+  };
+
+  const handleGenerateFromWebsite = async (event) => {
+    event.preventDefault();
+    if (!scrapeAgent || !scrapeUrl.trim()) return;
+    setScrapeLoading(true);
+    setScrapeError('');
+    setScrapeDraft(null);
+    setScrapeJob(null);
+    try {
+      const scrapeClientId = selectedScrapeClientId(scrapeAgent);
+      setScrapeStatus('Creating scrape job');
+      const jobRes = await fetch(`${API}/api/intelligence/scrape-jobs`, {
+        method: 'POST',
+        headers: buildTenantHeaders(true),
+        body: JSON.stringify({
+          url: scrapeUrl.trim(),
+          agentId: scrapeAgent.id,
+          clientId: scrapeClientId,
+          requestedBy: user?.email || '',
+          reuseExisting: true,
+        }),
+      });
+      if (!jobRes.ok) {
+        throw new Error(await parseApiError(jobRes, 'Scrape job could not be created'));
+      }
+      const job = await jobRes.json();
+      setScrapeJob(job);
+      const reusedJob = Boolean(job.cache?.reused);
+      if (reusedJob) {
+        setScrapeStatus(`Using cached ${job.status || 'queued'} scrape job`);
+      }
+
+      if (SCRAPE_WORKER_V1_ENABLED && !SCRAPE_REUSE_FINAL_STATUSES.includes(job.status)) {
+        setScrapeStatus('Dispatching scrape worker');
+        const dispatchRes = await fetch(`${API}/api/intelligence/scrape-jobs/${job.id}/dispatch`, {
+          method: 'POST',
+          headers: buildTenantHeaders(true),
+          body: JSON.stringify({
+            industryHint: scrapeAgent.agent_type || DEFAULT_AGENT_TYPE,
+            requestedBy: user?.email || '',
+          }),
+        });
+        if (!dispatchRes.ok) {
+          throw new Error(await parseApiError(dispatchRes, 'Scrape worker could not be dispatched'));
+        }
+        await dispatchRes.json().catch(() => ({}));
+        const latest = await pollScrapeJob(job.id);
+        if (latest?.status === 'failed') {
+          throw new Error(latest.error || 'Scrape worker failed');
+        }
+        if (latest?.status === 'cancelled') {
+          throw new Error(latest.error || 'Scrape job was cancelled');
+        }
+        if (!SCRAPE_REUSE_FINAL_STATUSES.includes(latest?.status)) {
+          throw new Error('Scrape job is still running. Please wait a moment and refresh the draft history.');
+        }
+      }
+
+      setScrapeStatus('Creating draft');
+      const draftRes = await fetch(`${API}/api/intelligence/script-drafts`, {
+        method: 'POST',
+        headers: buildTenantHeaders(true),
+        body: JSON.stringify({
+          jobId: job.id,
+          agentId: scrapeAgent.id,
+          industryHint: scrapeAgent.agent_type || DEFAULT_AGENT_TYPE,
+        }),
+      });
+      if (!draftRes.ok) {
+        throw new Error(await parseApiError(draftRes, 'Script draft could not be created'));
+      }
+      const draft = await draftRes.json();
+      setScrapeDraft(draft);
+      setScrapeDraftHistory((items) => [
+        draft,
+        ...items.filter((item) => item.id !== draft.id),
+      ]);
+      setScrapeStatus('Draft ready');
+    } catch (err) {
+      setScrapeError(err.message || 'Website script generation failed');
+      setScrapeStatus('');
+    } finally {
+      setScrapeLoading(false);
+    }
+  };
+
+  const handleApplyGeneratedDraft = async (draftToApply = scrapeDraft) => {
+    if (!draftToApply || !scrapeAgent) return;
+    setScrapeApplyLoading(true);
+    setScrapeError('');
+    setScrapeApplyMessage('');
+    try {
+      const res = await fetch(`${API}/api/intelligence/script-drafts/${draftToApply.id}/apply-flow-draft`, {
+        method: 'POST',
+        headers: buildTenantHeaders(true),
+        body: JSON.stringify({
+          reviewAcknowledged: true,
+          reviewNotes: 'Saved from agents generate script review modal',
+        }),
+      });
+      if (!res.ok) {
+        throw new Error(await parseApiError(res, 'Generated draft could not be applied'));
+      }
+      const preview = await res.json();
+      setScrapeApplyMessage('Review recorded. Draft saved to agent flow.');
+      toast.success('Draft saved to agent flow', 'Review recorded — opening the flow preview.');
+      setFlowAgent(scrapeAgent);
+      setFlowPreview(preview);
+      setFlowError('');
+      setFlowLoading(false);
+      setFlowReadOnly(false);
+      setScrapeAgent(null);
+      setScrapeUrl('');
+      setScrapeJob(null);
+      setScrapeDraft(null);
+      setScrapeStatus('');
+      setScrapeError('');
+    } catch (err) {
+      setScrapeError(err.message || 'Generated draft could not be applied');
+    } finally {
+      setScrapeApplyLoading(false);
+    }
+  };
+
+  const handlePreflightGeneratedDraft = async (draftToPreflight = scrapeDraft) => {
+    if (!draftToPreflight || !scrapeAgent || !FLOW_VISUALIZATION_ENABLED) return;
+    setScrapePreflightLoading(true);
+    setScrapeError('');
+    setScrapeApplyMessage('');
+    setFlowLoading(true);
+    setFlowError('');
+    try {
+      const res = await fetch(`${API}/api/intelligence/script-drafts/${draftToPreflight.id}/preflight-flow-draft`, {
+        method: 'POST',
+        headers: buildTenantHeaders(),
+      });
+      if (!res.ok) {
+        throw new Error(await parseApiError(res, 'Generated draft preflight failed'));
+      }
+      const preview = await res.json();
+      setFlowAgent({
+        ...scrapeAgent,
+        id: preview.agent?.id || scrapeAgent.id,
+        name: preview.agent?.name || scrapeAgent.name,
+      });
+      setFlowPreview(preview);
+      setFlowReadOnly(true);
+      setScrapeApplyMessage('Preflight passed. No flow draft was saved.');
+    } catch (err) {
+      setFlowError(err.message || 'Generated draft preflight failed');
+      setScrapeError(err.message || 'Generated draft preflight failed');
+    } finally {
+      setFlowLoading(false);
+      setScrapePreflightLoading(false);
     }
   };
 
@@ -830,6 +1382,9 @@ export default function ClientDashboard() {
                       <Button size="sm" icon={<PhoneCall size={12} />} onClick={() => setTestCallAgent(agent)}>Test call</Button>
                       <Button size="sm" variant="secondary" icon={<Pencil size={12} />} onClick={() => setAgentForm({ agent })}>Edit</Button>
                       <Button size="sm" variant="secondary" icon={<GitBranch size={12} />} onClick={() => openFlow(agent)}>Flow</Button>
+                      {SCRAPE_GENERATE_SCRIPT_ENABLED && (
+                        <Button size="sm" variant="secondary" icon={<Wand2 size={12} />} onClick={() => openScrapeModal(agent)}>Script</Button>
+                      )}
                       <Button size="sm" variant="danger" icon={<Trash2 size={12} />} onClick={() => deleteAgent(agent)} aria-label={`Delete ${agent.name || 'agent'}`} title="Delete agent" />
                     </div>
                   </article>
@@ -1127,6 +1682,202 @@ export default function ClientDashboard() {
         </form>
       </Modal>
 
+      {/* ── Generate script from website ── */}
+      <Modal
+        open={Boolean(scrapeAgent)}
+        onClose={closeScrapeModal}
+        size="xl"
+        icon={<Globe size={18} />}
+        title="Generate script from website"
+        subtitle={`Agent: ${scrapeAgent?.name || 'Voice Agent'} — extract company knowledge and draft a reviewable call flow.`}
+        dismissible={!scrapeLoading}
+        paperBody
+        footer={<Button variant="secondary" onClick={closeScrapeModal} disabled={scrapeLoading}>Close</Button>}
+      >
+        <form onSubmit={handleGenerateFromWebsite} className="cc-panel p-4 mb-3">
+          <Field label="Website URL" htmlFor="scrape-url" hint="Paste a website URL to extract company info & generate a voice agent script.">
+            <div className="d-flex flex-wrap gap-2">
+              <div className="cc-input-group flex-grow-1" style={{ minWidth: 240 }}>
+                <span className="cc-input-group__icon"><Globe size={15} /></span>
+                <input
+                  id="scrape-url"
+                  type="url"
+                  className="cc-input"
+                  required
+                  value={scrapeUrl}
+                  onChange={(e) => setScrapeUrl(e.target.value)}
+                  placeholder="https://yourcompany.com"
+                  disabled={scrapeLoading}
+                />
+              </div>
+              <Button type="submit" icon={<ScanSearch size={15} />} loading={scrapeLoading} disabled={!scrapeUrl.trim()}>
+                {scrapeLoading ? 'Analyzing' : 'Analyze site'}
+              </Button>
+            </div>
+          </Field>
+
+          {scrapeStep >= 0 && (
+            <div className="mt-4">
+              <div className="cc-steps mb-3">
+                {SCRAPE_STEPS.map((step, index) => (
+                  <span key={step} className={cx('cc-step', index < scrapeStep && 'is-done', index === scrapeStep && 'is-active')}>
+                    <span className="cc-step__dot">{index < scrapeStep ? <Check size={11} strokeWidth={3} /> : index + 1}</span>
+                    {step}
+                  </span>
+                ))}
+              </div>
+              {scrapeLoading && (
+                <>
+                  <div className="d-flex justify-content-between align-items-center mb-2" style={{ fontSize: 12.5 }}>
+                    <span className="cc-strong">{scrapeStatus || 'Analyzing website…'}</span>
+                    <span className="cc-muted">This may take up to 30s</span>
+                  </div>
+                  <Progress indeterminate label="Scrape progress" />
+                </>
+              )}
+            </div>
+          )}
+        </form>
+
+        {scrapeError && <Callout tone="danger" className="mb-3">{scrapeError}</Callout>}
+        {scrapeApplyMessage && <Callout tone="live" className="mb-3">{scrapeApplyMessage}</Callout>}
+
+        {scrapeDraft && scrapeDraft.knowledge && (
+          <>
+            <DraftSummary draft={scrapeDraft} fallbackUrl={scrapeUrl} />
+            <div className="cc-callout cc-callout--info flex-wrap align-items-center justify-content-between mb-2">
+              <span className="d-inline-flex align-items-center gap-2">
+                <Sparkles size={16} className="flex-shrink-0" />
+                Applying saves a Flow V2 draft only. Live calls and published runtime stay unchanged.
+              </span>
+              <div className="d-flex gap-2">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon={<ScanSearch size={13} />}
+                  loading={scrapePreflightLoading}
+                  onClick={() => handlePreflightGeneratedDraft()}
+                  disabled={scrapeApplyLoading || scrapeLoading || !FLOW_VISUALIZATION_ENABLED}
+                >
+                  Preflight
+                </Button>
+                <Button
+                  size="sm"
+                  loading={scrapeApplyLoading}
+                  onClick={() => handleApplyGeneratedDraft()}
+                  disabled={scrapePreflightLoading || scrapeLoading || !FLOW_VISUALIZATION_ENABLED}
+                >
+                  Save to flow draft
+                </Button>
+              </div>
+            </div>
+            {!FLOW_VISUALIZATION_ENABLED && (
+              <p className="cc-faint mb-3" style={{ fontSize: 12 }}>Enable flow visualization to review this draft in the flow editor.</p>
+            )}
+          </>
+        )}
+
+        {!scrapeDraft && scrapeJob && (
+          <div className="row g-2 mb-3">
+            <div className="col-md-6">
+              <div className="cc-tile" style={{ background: 'var(--color-white)' }}>
+                <div className="cc-tile__label">Job status</div>
+                <div className="cc-tile__value" style={{ textTransform: 'capitalize' }}>{scrapeJob.status || 'queued'}</div>
+              </div>
+            </div>
+            {scrapeStatus && (
+              <div className="col-md-6">
+                <div className="cc-tile" style={{ background: 'var(--color-white)' }}>
+                  <div className="cc-tile__label">Step</div>
+                  <div className="cc-tile__value">{scrapeStatus}</div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        <Panel
+          className="mt-3"
+          icon={<History size={16} />}
+          title="Previous Drafts"
+          subtitle="Generated website drafts for this agent"
+          actions={(
+            <Button
+              variant="secondary"
+              size="sm"
+              icon={<RefreshCw size={13} />}
+              loading={scrapeHistoryLoading}
+              onClick={() => loadScrapeDraftHistory(scrapeAgent)}
+              disabled={scrapeLoading}
+            >
+              Refresh
+            </Button>
+          )}
+        >
+          {scrapeHistoryLoading ? (
+            <div className="d-flex flex-column gap-2"><Skeleton height={14} width="60%" /><Skeleton height={14} width="45%" /></div>
+          ) : scrapeDraftHistory.length === 0 ? (
+            <p className="cc-muted mb-0" style={{ fontSize: 13.5 }}>No previous generated drafts for this agent.</p>
+          ) : (
+            <div className="d-flex flex-column">
+              {scrapeDraftHistory.map((draft, index) => (
+                <div
+                  key={draft.id}
+                  className="d-flex flex-wrap justify-content-between align-items-center gap-3 py-3"
+                  style={{ borderTop: index === 0 ? 0 : '1px solid var(--line)' }}
+                >
+                  <div style={{ minWidth: 0 }}>
+                    <div className="cc-strong d-flex align-items-center gap-2">
+                      <Building2 size={14} className="cc-faint" />
+                      {draft.knowledge?.company?.name || draft.knowledge?.domain || 'Website Draft'}
+                    </div>
+                    <div className="cc-muted mt-1" style={{ fontSize: 12 }}>
+                      <span className="text-capitalize">{String(draft.knowledge?.industry || 'unknown').replaceAll('_', ' ')}</span>
+                      {' · '}
+                      <span className="cc-mono">{(draft.id || '').substring(0, 8)}</span>
+                      {' · '}
+                      {draft.status || 'draft'}
+                    </div>
+                    <div className="d-flex flex-wrap gap-2 mt-2">
+                      {draftQuality(draft) && (
+                        <Badge tone="paper">{draftQuality(draft).level} readiness · {draftQuality(draft).score}/100</Badge>
+                      )}
+                      {draft.reviewed_at && (
+                        <Badge tone="live"><Check size={11} /> Saved to flow draft · {new Date(draft.reviewed_at).toLocaleString()}</Badge>
+                      )}
+                    </div>
+                  </div>
+                  <div className="d-flex flex-wrap gap-2 flex-shrink-0">
+                    <Button variant="ghost" size="sm" onClick={() => setSummaryModalDraft(draft)}>View summary</Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => handlePreflightGeneratedDraft(draft)}
+                      disabled={scrapePreflightLoading || scrapeApplyLoading || scrapeLoading || !FLOW_VISUALIZATION_ENABLED}
+                    >
+                      Preflight
+                    </Button>
+                    <Button
+                      size="sm"
+                      onClick={() => handleApplyGeneratedDraft(draft)}
+                      disabled={scrapeApplyLoading || scrapePreflightLoading || scrapeLoading || !FLOW_VISUALIZATION_ENABLED}
+                    >
+                      Apply
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </Panel>
+      </Modal>
+
+      <GenerateSummaryModal
+        agent={scrapeAgent}
+        draft={summaryModalDraft}
+        onClose={() => setSummaryModalDraft(null)}
+      />
+
       <AgentFormModal
         open={Boolean(agentForm)}
         agent={agentForm?.agent || null}
@@ -1152,8 +1903,8 @@ export default function ClientDashboard() {
           preview={flowPreview}
           loading={flowLoading}
           error={flowError}
-          onClose={() => { setFlowAgent(null); setFlowPreview(null); setFlowError(''); }}
-          onSave={saveFlow}
+          onClose={() => { setFlowAgent(null); setFlowPreview(null); setFlowError(''); setFlowReadOnly(false); }}
+          onSave={flowReadOnly ? null : saveFlow}
         />
       )}
 
